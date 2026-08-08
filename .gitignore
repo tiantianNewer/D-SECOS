@@ -6,3 +6,5 @@ random_splits/
 events.out*
 *.txt.gz
 .DS_Store
+paper
+outputs

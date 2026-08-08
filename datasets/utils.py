@@ -7,6 +7,18 @@ import logging
 import torch
 from torch.utils.data import Dataset
 
+# RADIO models expect [0, 1] input — their internal InputConditioner applies
+# OpenAI CLIP normalization itself. In RADIO modes the pipeline therefore
+# emits [0, 1] tensors instead of dataset-normalized ones. The OpenCLIP
+# teacher (which needs normalized input) re-applies the dataset stats
+# internally (see models/adapter_open_clip.py).
+RADIO_MODEL_TYPES = ("adapter_radio", "adapter_radio_full")
+
+
+def radio_input_mode(args) -> bool:
+    """True when the data pipeline should emit [0, 1] tensors (RADIO modes)."""
+    return getattr(args, "model_type", "adapter_openai") in RADIO_MODEL_TYPES
+
 def x_u_split_known_novel(labels, lbl_percent, no_classes, lbl_set, unlbl_set, val_percent=False):
     labels = np.array(labels)
     labeled_idx = []

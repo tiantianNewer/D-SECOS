@@ -4,7 +4,7 @@ from torch.utils.data import Dataset
 import pickle
 import os
 from PIL import Image
-from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64, read_json
+from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64, read_json, radio_input_mode
 from collections import defaultdict
 import json
 from scipy.io import loadmat
@@ -22,12 +22,14 @@ def get_flowers(args):
     #     transforms.Normalize(mean=imgnet_mean, std=imgnet_std)
     # ])
 
-    transform_val = transforms.Compose([
+    transform_val = [
         transforms.Resize(224, interpolation=transforms.InterpolationMode.BICUBIC),  # 保持结构更好
         transforms.CenterCrop(224),
         transforms.ToTensor(),
-        transforms.Normalize(mean=imgnet_mean, std=imgnet_std)
-    ])
+    ]
+    if not radio_input_mode(args):  # RADIO 模式输出 [0,1]，标准化留给模型内部
+        transform_val.append(transforms.Normalize(mean=imgnet_mean, std=imgnet_std))
+    transform_val = transforms.Compose(transform_val)
     
     tracker = defaultdict(list)
     label_file = loadmat("/home/lhz/data/oxford_flowers/imagelabels.mat")["labels"][0]
@@ -79,8 +81,9 @@ def get_flowers(args):
     #         assert len(train_labeled_idxs) == len(train_unlabeled_idxs)
 
     # generate datasets
-    train_labeled_dataset = GenericSSL(data, targets, train_labeled_idxs, transform=TransformWS224(imgnet_mean, imgnet_std))
-    train_unlabeled_dataset = GenericSSL(data, targets, train_unlabeled_idxs, transform=TransformWS224(imgnet_mean, imgnet_std))
+    train_transform = TransformWS224() if radio_input_mode(args) else TransformWS224(imgnet_mean, imgnet_std)
+    train_labeled_dataset = GenericSSL(data, targets, train_labeled_idxs, transform=train_transform)
+    train_unlabeled_dataset = GenericSSL(data, targets, train_unlabeled_idxs, transform=train_transform)
     
     test_dataset_known = GenericTEST(data, targets, val_idxs, transform=transform_val, labeled_set=list(range(0, args.no_known)))
     test_dataset_novel = GenericTEST(data, targets, val_idxs, transform=transform_val, labeled_set=list(range(args.no_known, args.no_class)))

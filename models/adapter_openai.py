@@ -189,27 +189,25 @@ class CLIPAdapter(nn.Module):
         self.dtype = clip_model.dtype
 
     def forward(self, image, clip_zs=False, return_feat=False):
-        if clip_zs == False:
-            image_features = self.image_encoder(image.type(self.dtype))
-            image_features = image_features / image_features.norm(dim=-1, keepdim=True)
-
-            logit_scale = self.logit_scale.exp()
-            logits = logit_scale * image_features @ self.original_text_features.t()
-            # logits = image_features @ text_features.t()
-            if return_feat:
-                return logits, image_features
-            else:
-                return logits
-        else:
+        if clip_zs:
             image_features = self.clip_model.encode_image(image)
             image_features = image_features / image_features.norm(dim=-1, keepdim=True)
-            # logit_scale = self.clip_model.logit_scale.exp()
-            # logits = logit_scale * image_features @ self.original_text_features.t()
+            
             logits = image_features @ self.original_text_features.T
             if return_feat:
                 return logits, image_features
             else:
                 return logits
+        else:
+            image_features = self.image_encoder(image.type(self.dtype))
+            image_features = image_features / image_features.norm(dim=-1, keepdim=True)
+
+            logit_scale = self.logit_scale.exp()
+            logits = logit_scale * image_features @ self.original_text_features.t()
+            if return_feat:
+                return logits, image_features
+            else:
+                return logits   
             
     def get_image_feature(self, image):
         image_features = self.image_encoder(image.type(self.dtype))

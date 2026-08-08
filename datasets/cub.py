@@ -4,7 +4,7 @@ from torch.utils.data import Dataset
 import pickle
 import os
 from PIL import Image
-from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64, read_json
+from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64, read_json, radio_input_mode
 from collections import defaultdict
 import json
 from scipy.io import loadmat
@@ -59,12 +59,14 @@ def get_cub(args):
     #     transforms.Normalize(mean=imgnet_mean, std=imgnet_std)
     # ])
 
-    transform_val = transforms.Compose([
+    transform_val = [
         transforms.Resize(224, interpolation=transforms.InterpolationMode.BICUBIC),  # 保持结构更好
         transforms.CenterCrop(224),
         transforms.ToTensor(),
-        transforms.Normalize(mean=imgnet_mean, std=imgnet_std)
-    ])
+    ]
+    if not radio_input_mode(args):  # RADIO 模式输出 [0,1]，标准化留给模型内部
+        transform_val.append(transforms.Normalize(mean=imgnet_mean, std=imgnet_std))
+    transform_val = transforms.Compose(transform_val)
     PATH_TO_PROMPTS = f'gpt3_prompts/cub.json'
     with open(PATH_TO_PROMPTS) as f:
         gpt3_prompts = json.load(f)
@@ -72,8 +74,7 @@ def get_cub(args):
     for item in gpt3_prompts.items():
         cnames[item[0]] = item[1]
 
-    # dataset_dir = "/home/lhz/data/CUB_200_2011"
-    # cnames = read_bird_classes(os.path.join(dataset_dir, 'classes.txt'))
+    dataset_dir = args.data_root
     
     split_file = os.path.join(dataset_dir, 'train_test_split.txt')
     train_indices = []
@@ -126,8 +127,9 @@ def get_cub(args):
     logging.info(f"{len(train_labeled_idxs)}, {len(train_unlabeled_idxs)}")
     logging.info(f"{set(np.array(train_targets)[train_labeled_idxs])}, {set(np.array(train_targets)[train_unlabeled_idxs])}")
     # generate datasets
-    train_labeled_dataset = GenericSSL(train_data, train_targets, train_labeled_idxs, transform=TransformWS224(imgnet_mean, imgnet_std))
-    train_unlabeled_dataset = GenericSSL(train_data, train_targets, train_unlabeled_idxs, transform=TransformWS224(imgnet_mean, imgnet_std))
+    train_transform = TransformWS224() if radio_input_mode(args) else TransformWS224(imgnet_mean, imgnet_std)
+    train_labeled_dataset = GenericSSL(train_data, train_targets, train_labeled_idxs, transform=train_transform)
+    train_unlabeled_dataset = GenericSSL(train_data, train_targets, train_unlabeled_idxs, transform=train_transform)
     
     test_data = [data[idx] for idx in test_indices]
     test_targets = [targets[idx] for idx in test_indices]
@@ -202,5 +204,3 @@ class GenericTEST(Dataset):
         if self.transform:
             img = self.transform(img)
         return img, self.targets[index]
-    
-    

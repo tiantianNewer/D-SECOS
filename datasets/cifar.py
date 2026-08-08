@@ -3,7 +3,7 @@ from torchvision import datasets, transforms
 import pickle
 from PIL import Image
 import os
-from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64
+from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64, radio_input_mode
 import logging
 import json
 
@@ -21,13 +21,14 @@ def get_cifar10(args):
     #     transforms.Normalize(mean=cifar10_mean, std=cifar10_std)
     # ])
     if args.img_size == 224:
-        transform_val = transforms.Compose([
+        transform_val = [
             transforms.Resize(224, interpolation=transforms.InterpolationMode.BICUBIC),  # 保持结构更好
             transforms.CenterCrop(224),  # 实际没必要crop，但写上更标准
             transforms.ToTensor(),
-            transforms.Normalize(mean=cifar10_mean,  # CIFAR-10官方均值
-                                std=cifar10_std)
-        ])
+        ]
+        if not radio_input_mode(args):  # RADIO 模式输出 [0,1]，标准化留给模型内部
+            transform_val.append(transforms.Normalize(mean=cifar10_mean, std=cifar10_std))
+        transform_val = transforms.Compose(transform_val)
     else:
         transform_val = transforms.Compose([
             transforms.ToTensor(),
@@ -71,8 +72,9 @@ def get_cifar10(args):
 
     # generate datasets
     if args.img_size == 224:
-        train_labeled_dataset = CIFAR10SSL(args.data_root, train_labeled_idxs, train=True, transform=TransformWS224(mean=cifar10_mean, std=cifar10_std))
-        train_unlabeled_dataset = CIFAR10SSL(args.data_root, train_unlabeled_idxs, train=True, transform=TransformWS224(mean=cifar10_mean, std=cifar10_std))
+        train_transform = TransformWS224() if radio_input_mode(args) else TransformWS224(mean=cifar10_mean, std=cifar10_std)
+        train_labeled_dataset = CIFAR10SSL(args.data_root, train_labeled_idxs, train=True, transform=train_transform)
+        train_unlabeled_dataset = CIFAR10SSL(args.data_root, train_unlabeled_idxs, train=True, transform=train_transform)
     else:
         train_labeled_dataset = CIFAR10SSL(args.data_root, train_labeled_idxs, train=True, transform=TransformWS32(mean=cifar10_mean, std=cifar10_std))
         train_unlabeled_dataset = CIFAR10SSL(args.data_root, train_unlabeled_idxs, train=True, transform=TransformWS32(mean=cifar10_mean, std=cifar10_std))
@@ -100,13 +102,14 @@ def get_cifar100(args):
     #     transforms.Normalize(mean=cifar100_mean, std=cifar100_std)])
 
     if args.img_size == 224:
-        transform_val = transforms.Compose([
+        transform_val = [
             transforms.Resize(224, interpolation=transforms.InterpolationMode.BICUBIC),  # 保持结构更好
             transforms.CenterCrop(224),  # 实际没必要crop，但写上更标准
             transforms.ToTensor(),
-            transforms.Normalize(mean=cifar100_mean,  # CIFAR-10官方均值
-                                std=cifar100_std)
-        ])
+        ]
+        if not radio_input_mode(args):  # RADIO 模式输出 [0,1]，标准化留给模型内部
+            transform_val.append(transforms.Normalize(mean=cifar100_mean, std=cifar100_std))
+        transform_val = transforms.Compose(transform_val)
     else:
         transform_val = transforms.Compose([
             transforms.ToTensor(),
@@ -149,8 +152,9 @@ def get_cifar100(args):
 
     # generate datasets
     if args.img_size == 224:
-        train_labeled_dataset = CIFAR100SSL(args.data_root, train_labeled_idxs, train=True, transform=TransformWS224(mean=cifar100_mean, std=cifar100_std))
-        train_unlabeled_dataset = CIFAR100SSL(args.data_root, train_unlabeled_idxs, train=True, transform=TransformWS224(mean=cifar100_mean, std=cifar100_std))
+        train_transform = TransformWS224() if radio_input_mode(args) else TransformWS224(mean=cifar100_mean, std=cifar100_std)
+        train_labeled_dataset = CIFAR100SSL(args.data_root, train_labeled_idxs, train=True, transform=train_transform)
+        train_unlabeled_dataset = CIFAR100SSL(args.data_root, train_unlabeled_idxs, train=True, transform=train_transform)
     else:
         train_labeled_dataset = CIFAR100SSL(args.data_root, train_labeled_idxs, train=True, transform=TransformWS32(mean=cifar100_mean, std=cifar100_std))
         train_unlabeled_dataset = CIFAR100SSL(args.data_root, train_unlabeled_idxs, train=True, transform=TransformWS32(mean=cifar100_mean, std=cifar100_std))

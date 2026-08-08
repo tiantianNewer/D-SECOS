@@ -42,60 +42,112 @@ def symmetric_mse_loss(input1, input2):
     return torch.sum((input1 - input2)**2)
 
 
-def supcon_knn(features,features_all,mask,temperature=0.07):
-    assert mask.shape[0]==features.shape[0] and mask.shape[1]==features_all.shape[0] 
-    features_all = features_all.detach().clone()
-    device = (torch.device('cuda')
-                  if features.is_cuda
-                  else torch.device('cpu'))
-    mask = mask.float().detach().clone().to(device)
-            # compute logits
-    anchor_dot_contrast = torch.div(
-        torch.matmul(features, features_all.T),
-        temperature)
-    # for numerical stability
-    logits_max, _ = torch.max(anchor_dot_contrast, dim=1, keepdim=True)
-    logits = anchor_dot_contrast - logits_max.detach()
+class SupConLoss(nn.Module):
+    """Supervised Contrastive Learning from https://arxiv.org/pdf/2004.11362.pdf.
 
-    # compute log_prob
-    exp_logits = torch.exp(logits)
-    log_prob = logits - torch.log(exp_logits.sum(1, keepdim=True) + 1e-12)
+    This follows the official SupContrast implementation. ``features`` must
+    have shape ``[batch_size, n_views, feature_dim]`` and are expected to be
+    L2-normalized by the caller.
+    """
 
-    # compute mean of log-likelihood over positive
-    mean_log_prob_pos = (mask * log_prob).sum(1) / mask.sum(1)
+    def __init__(self, temperature=0.07, contrast_mode='all', base_temperature=0.07):
+        super().__init__()
+        self.temperature = temperature
+        self.contrast_mode = contrast_mode
+        self.base_temperature = base_temperature
 
-    # loss
-    loss = - mean_log_prob_pos.mean()
-    return loss
+    def forward(self, features, labels=None, mask=None):
+        if self.temperature <= 0 or self.base_temperature <= 0:
+            raise ValueError("temperature and base_temperature must be positive")
+        if features.ndim < 3:
+            raise ValueError("features must have shape [batch_size, n_views, ...]")
+        if features.ndim > 3:
+            features = features.view(features.shape[0], features.shape[1], -1)
+
+        device = features.device
+        batch_size = features.shape[0]
+        if labels is not None and mask is not None:
+            raise ValueError("Cannot define both labels and mask")
+        if labels is None and mask is None:
+            mask = torch.eye(batch_size, dtype=features.dtype, device=device)
+        elif labels is not None:
+            labels = labels.contiguous().view(-1, 1)
+            if labels.shape[0] != batch_size:
+                raise ValueError("Num of labels does not match num of features")
+            mask = torch.eq(labels, labels.T).to(device=device, dtype=features.dtype)
+        else:
+            if mask.shape != (batch_size, batch_size):
+                raise ValueError("mask must have shape [batch_size, batch_size]")
+            mask = mask.to(device=device, dtype=features.dtype)
+
+        contrast_count = features.shape[1]
+        contrast_feature = features.transpose(0, 1).contiguous().view(batch_size * contrast_count, -1)
+        if self.contrast_mode == 'one':
+            anchor_feature = features[:, 0]
+            anchor_count = 1
+        elif self.contrast_mode == 'all':
+            anchor_feature = contrast_feature
+            anchor_count = contrast_count
+        else:
+            raise ValueError(f"Unknown contrast mode: {self.contrast_mode}")
+
+        logits = torch.matmul(anchor_feature, contrast_feature.T) / self.temperature
+        logits = logits - logits.max(dim=1, keepdim=True).values.detach()
+
+        mask = mask.repeat(anchor_count, contrast_count)
+        logits_mask = torch.ones_like(mask)
+        logits_mask.scatter_(
+            1,
+            torch.arange(batch_size * anchor_count, device=device).view(-1, 1),
+            0,
+        )
+        mask = mask * logits_mask
+
+        exp_logits = torch.exp(logits) * logits_mask
+        log_prob = logits - torch.log(exp_logits.sum(dim=1, keepdim=True).clamp_min(torch.finfo(features.dtype).eps))
+
+        positives_per_anchor = mask.sum(dim=1)
+        valid_anchors = positives_per_anchor > 0
+        if not valid_anchors.any():
+            return features.sum() * 0.0
+        mean_log_prob_pos = (mask * log_prob).sum(dim=1) / positives_per_anchor.clamp_min(1.0)
+        loss = -(self.temperature / self.base_temperature) * mean_log_prob_pos
+        return loss[valid_anchors].mean()
 
 
-def info_nce_logits(features, n_views=2, temperature=1.0, device='cuda'):
+def info_nce_logits(features, n_views=2, temperature=1.0, device=None):
+    """Build InfoNCE logits for features ordered as ``[view_1, ..., view_n]``.
 
-    b_ = 0.5 * int(features.size(0))
+    The returned targets are all zero because the first logit in every row is
+    the matching view of the same image. ``device`` remains optional for
+    backward compatibility; feature.device is always the source of truth.
+    """
+    if temperature <= 0:
+        raise ValueError("temperature must be positive")
+    if n_views != 2:
+        raise ValueError("info_nce_logits currently requires exactly two views")
+    if features.ndim != 2 or features.shape[0] % n_views != 0:
+        raise ValueError("features must have shape [n_views * batch_size, feature_dim]")
 
-    labels = torch.cat([torch.arange(b_) for i in range(n_views)], dim=0)
-    labels = (labels.unsqueeze(0) == labels.unsqueeze(1)).float()
-    labels = labels.to(device)
+    batch_size = features.shape[0] // n_views
+    if batch_size < 2:
+        raise ValueError("InfoNCE requires at least two images per view")
 
+    device = features.device
+    instance_ids = torch.arange(batch_size, device=device).repeat(n_views)
+    same_instance = instance_ids.unsqueeze(0).eq(instance_ids.unsqueeze(1))
     features = F.normalize(features, dim=1)
-
     similarity_matrix = torch.matmul(features, features.T)
 
     # discard the main diagonal from both: labels and similarities matrix
-    mask = torch.eye(labels.shape[0], dtype=torch.bool).to(device)
-    labels = labels[~mask].view(labels.shape[0], -1)
-    similarity_matrix = similarity_matrix[~mask].view(similarity_matrix.shape[0], -1)
+    diagonal = torch.eye(features.shape[0], dtype=torch.bool, device=device)
+    same_instance = same_instance[~diagonal].view(features.shape[0], -1)
+    similarity_matrix = similarity_matrix[~diagonal].view(features.shape[0], -1)
 
-    # select and combine multiple positives
-    positives = similarity_matrix[labels.bool()].view(labels.shape[0], -1)
-
-    # select only the negatives the negatives
-    negatives = similarity_matrix[~labels.bool()].view(similarity_matrix.shape[0], -1)
-
-    logits = torch.cat([positives, negatives], dim=1)
-    labels = torch.zeros(logits.shape[0], dtype=torch.long).to(device)
-
-    logits = logits / temperature
+    positives = similarity_matrix[same_instance].view(features.shape[0], 1)
+    negatives = similarity_matrix[~same_instance].view(features.shape[0], -1)
+    logits = torch.cat([positives, negatives], dim=1) / temperature
+    labels = torch.zeros(features.shape[0], dtype=torch.long, device=device)
     return logits, labels
 
 

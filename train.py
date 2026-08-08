@@ -27,7 +27,7 @@ from utils.utils import *
 
 def main():
     parser = argparse.ArgumentParser(description='Base Training')
-    parser.add_argument('--data-root', default=f'/home/lhz/data', help='directory to store data')
+    parser.add_argument('--data-root', default=f'/home/dell/ltl/Data/dataset', help='directory to store data')
     parser.add_argument('--split-root', default=f'random_splits', help='directory to store datasets')
     parser.add_argument('--out', default=f'outputs', help='directory to output the result')
     parser.add_argument('--num-workers', type=int, default=4, help='number of workers')
@@ -49,6 +49,16 @@ def main():
     parser.add_argument('--no-progress', action='store_true', help="don't use progress bar")
     parser.add_argument('--temperature', default=0.07, type=float, help='temperature for clip zero-shot')
     parser.add_argument('--low-dim', default=10, type=int, help='low dimension for adapter')
+    # RADIO model options
+    parser.add_argument('--model-type', default='adapter_openai', type=str,
+                        choices=['adapter_openai', 'adapter_open_clip', 'lora', 'coop', 'adapter_radio', 'adapter_radio_full'],
+                        help='model architecture type')
+    # radio-version-student: c-radio_v3-b
+    # radio-version-teacher: c-radio_v3-h
+    parser.add_argument('--radio-teacher-warmup-epochs', default=10, type=int,
+                        help='warmup epochs for teacher projection (RADIO mode only)')
+    parser.add_argument('--supcon-temperature', default=0.07, type=float,
+                        help='temperature for supervised contrastive loss')
     # parser.add_argument('--mixup-alpha', default=0.2, type=float)
     # parser.add_argument('--consistency-weight', type=float, default=1.0, help='Weight for consistency regularization loss')
     args = parser.parse_args()
@@ -77,10 +87,6 @@ def main():
     )
     
     writer = SummaryWriter(logdir=args.out)
-
-    # logging.info('************************************************************************\n\n')
-    # logging.info(' | '.join(f'{k}={v}' for k, v in vars(args).items() if k != "classname"))
-    # logging.info('\n\n************************************************************************\n')
     
     args.n_gpu = torch.cuda.device_count()
     args.dtype = torch.float32
@@ -104,7 +110,6 @@ def main():
         args.no_class = 200
 
     args.data_root = os.path.join(args.data_root, args.dataset)
-    # os.makedirs(args.data_root, exist_ok=True)
     os.makedirs(args.split_root, exist_ok=True)
 
     # Load dataset
@@ -131,6 +136,17 @@ def main():
     # ema = EMA(model, decay=0.999)
     # ema_model = build_model(args,ema=True)
 
+    # RADIO teacher warmup: only needed in full RADIO mode
+    if args.model_type == 'adapter_radio_full':
+        from models.teacher_radio import warmup_teacher_projection
+        logging.info("Starting RADIO teacher warmup...")
+        warmup_teacher_projection(
+            teacher=teacher_model,
+            labeled_loader=lbl_loader,
+            args=args,
+            epochs=args.radio_teacher_warmup_epochs,
+        )
+
     logging.info(' | '.join(f'{k}={v}' for k, v in vars(args).items() if k != "classname"))
     
     # ema_model = ema_model.cuda()
@@ -154,15 +170,24 @@ def main():
     # scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=0.01 * args.lr)
     # scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
     start_epoch = 0
+
     if args.resume:
         assert os.path.isfile(
             args.resume), "Error: no checkpoint directory found!"
         args.out = os.path.dirname(args.resume)
         checkpoint = torch.load(args.resume)
         best_acc = checkpoint['best_acc']
+        best_acc_trans = checkpoint.get('best_acc_trans', 0)
+        best_acc_novel_trans = checkpoint.get('best_acc_novel_trans', 0)
         start_epoch = checkpoint['epoch']
-        model.load_state_dict(checkpoint['state_dict'])
+        # checkpoint 只保存可训练参数（projection / text_projection），
+        # 冻结的 RADIO/CLIP 主干由 build_model 加载预训练权重（内容一致），
+        # 因此把 checkpoint 参数合并进当前模型 state_dict 后再整体加载
+        state_dict = model.state_dict()
+        state_dict.update(checkpoint['state_dict'])
+        model.load_state_dict(state_dict)
         optimizer.load_state_dict(checkpoint['optimizer'])
+        scheduler.load_state_dict(checkpoint['scheduler'])
 
     model.zero_grad()
     # train_stat = {
@@ -195,7 +220,7 @@ def main():
         true_labels = targets_u.numpy()
         
         with torch.no_grad():
-            zs_logits = teacher_model(inputs_u, True)
+            zs_logits = teacher_model(inputs_u, True) # return similarity of inputs_u features and gpt prompts' features
             # print("zs_logits max:", zs_logits.max().item(), "min:", zs_logits.min().item())
             conf = F.softmax(zs_logits / args.temperature, dim=1)
             max_conf, pseudo_label = torch.max(conf, dim=1)
@@ -211,14 +236,14 @@ def main():
     # 筛选topk并计算精度
     correct = 0
     total = 0
-    topk_conf = int(len(lbl_dataset) / args.no_known)
+    topk_conf = int(len(lbl_dataset) / args.no_known) # 每个新类取与已知类相同数量的伪标注样本
     # topk_conf = 16
     
     index_to_pseudo_label = {}
     for cls in range(args.no_known, args.no_class):
         # 按置信度降序排序
         all_predictions[cls].sort()
-        # 取前16个样本
+        # 取top-k个样本
         topk_samples = all_predictions[cls][:topk_conf]
 
         # 提取样本索引和对应的真实标签
@@ -233,7 +258,7 @@ def main():
             
             for item in topk_samples:
                 # item[3]: soft-label, cls: hard-label
-                index_to_pseudo_label[item[1]] = cls
+                index_to_pseudo_label[item[1]] = cls # 样本索引 → 新类伪标签
                 # index_to_pseudo_label[item[1]] = item[3]
     
     # for cls in range(args.no_class):
@@ -253,7 +278,7 @@ def main():
 
     original_dataset = unlbl_loader.dataset
 
-    pseudo_label_dataset = PseudoLabelDataset(
+    pseudo_label_dataset = PseudoLabelDataset( # subset of unlabelled dataset
         original_dataset=original_dataset,
         index_to_pseudo_label=index_to_pseudo_label,
         # soft_label=True
@@ -303,7 +328,9 @@ def main():
             'state_dict': trainable_state_dict,
             'acc': test_acc_trans,
             'best_acc': best_acc_trans,
-            'optimizer': optimizer.state_dict()
+            'best_acc_novel_trans': best_acc_novel_trans,
+            'optimizer': optimizer.state_dict(),
+            'scheduler': scheduler.state_dict()
         }, is_best_trans, args.out, tag='base')
 
     writer.close()
@@ -338,6 +365,7 @@ def train(args, lbl_loader, unlbl_loader, pseudo_label_dataloader, model, optimi
     msg = ""
     train_start_time = time.time()
     model.train()
+    supcon_loss_fn = SupConLoss(temperature=args.supcon_temperature)
     # 初始化存储结构
     # LA_loss = get_la_loss()
     
@@ -371,13 +399,11 @@ def train(args, lbl_loader, unlbl_loader, pseudo_label_dataloader, model, optimi
         with torch.no_grad():
             output = teacher_model(inputs_u, True)
             conf = F.softmax(output / args.temperature, dim=1)
-            sorted_conf, sorted_indices = torch.sort(conf, dim=1, descending=True)
-            tau = compute_tau(sorted_conf, alpha=0.6)
-            intra_candidate_labels = select_intra_candidate_labels(sorted_conf, sorted_indices, tau)
+            intra_candidate_labels = select_intra_candidate_labels(conf, alpha=0.6)
             inter_candidate_labels = select_inter_candidate_labels(conf, beta=0.95)
             candidate_labels = merge_candidate_labels(intra_candidate_labels, inter_candidate_labels)
             pseudo_label = convert_to_one_hot(candidate_labels, num_classes=args.no_class).cuda()
-            count_mask = (pseudo_label.sum(dim=1) > 0) & (pseudo_label.sum(dim=1) < 2)
+            count_mask = (pseudo_label.sum(dim=1) > 0) & (pseudo_label.sum(dim=1) < 2) # 只保留类别清晰的样本
             novel_classes = list(range(args.no_known, args.no_class))
             novel_mask = pseudo_label[:, novel_classes].sum(dim=1) > 0
             if args.dataset in ["cifar10", "cifar100", "imagenet100"]:

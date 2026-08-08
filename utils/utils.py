@@ -197,7 +197,6 @@ def interleave_ssl(xy, batch):
     for i in range(1, nu + 1):
         xy[0][i], xy[i][i] = xy[i][i], xy[0][i]
     return [torch.cat(v, dim=0) for v in xy]
-
 def compute_tau(conf: torch.Tensor, alpha: float=0.9) -> float:
     """
     根据 alpha 分位数计算阈值 τ
@@ -220,18 +219,27 @@ def compute_tau(conf: torch.Tensor, alpha: float=0.9) -> float:
     tau = sorted_conf[idx].item()
 
     return tau
-
-def select_intra_candidate_labels(sorted_conf: torch.Tensor, sorted_indices: torch.Tensor, tau: float) -> list[list[int]]:
+def select_intra_candidate_labels(
+    conf: torch.Tensor,
+    alpha: float = 0.6,
+) -> list[list[int]]:
     """
-    根据置信度和 τ，选出每个样本的候选伪标签集合。
+    根据置信度和 alpha 分位数，选出每个样本的候选伪标签集合。越模糊的样本，候选标签越多。
 
     Args:
         conf (torch.Tensor): [B, C] 的 softmax 概率
-        tau (float): 全局置信度累计阈值 ∈ [0, 1]
+        alpha (float): 置信度分位数阈值，用于计算累计概率覆盖的 τ，默认 0.6
 
     Returns:
         List[List[int]]: 每个样本对应的候选标签索引列表
     """
+
+    sorted_conf, sorted_indices = torch.sort(conf, dim=1, descending=True)
+
+    max_conf = torch.max(conf, dim=1).values
+    sorted_max_conf, _ = torch.sort(max_conf)
+    idx = int(alpha * (len(sorted_max_conf) - 1))
+    tau = sorted_max_conf[idx].item()
 
     batch_size, num_classes = sorted_conf.shape
     candidate_labels = []
@@ -259,28 +267,18 @@ def select_inter_candidate_labels(conf: torch.Tensor, beta: float) -> list[list[
         beta (float): 类别级别的分位数阈值 ∈ [0, 1]
 
     Returns:
-        List[List[int]]: 每个样本的候选类别列表
+        List[List[int]]: 每个样本对应的候选标签索引列表
     """
     batch_size, num_classes = conf.shape
-    conf_thresholds = []
 
     # 1~3. 为每一个类计算 β 分位置信度阈值 τ_c
-    for c in range(num_classes):
-        conf_c = conf[:, c]
-        sorted_conf_c, _ = torch.sort(conf_c)
-        idx = int(beta * (batch_size - 1))
-        tau_c = sorted_conf_c[idx].item()
-        conf_thresholds.append(tau_c)
+    sorted_conf = torch.sort(conf, dim=0).values  # [B, C]，每列独立升序排列
+    idx = int(beta * (batch_size - 1))
+    conf_thresholds = sorted_conf[idx, :]  # [C]，每类的 beta 分位阈值
 
     # 4~5. 为每一个样本选出所有满足条件的类别
-    candidate_labels = []
-
-    for i in range(batch_size):
-        sample_labels = []
-        for c in range(num_classes):
-            if conf[i, c].item() >= conf_thresholds[c]:
-                sample_labels.append(c)
-        candidate_labels.append(sample_labels)
+    mask = conf >= conf_thresholds # 广播比较: [B, C] >= [1， C] → [B, C]
+    candidate_labels = [row.nonzero().squeeze(-1).tolist() for row in mask]
 
     return candidate_labels
 
