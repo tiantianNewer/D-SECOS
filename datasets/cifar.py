@@ -3,7 +3,7 @@ from torchvision import datasets, transforms
 import pickle
 from PIL import Image
 import os
-from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64, radio_input_mode
+from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64
 import logging
 import json
 
@@ -18,7 +18,6 @@ def get_cifar10(args):
     #                           padding=int(32*0.125),
     #                           padding_mode='reflect'),
     #     transforms.ToTensor(),
-    #     transforms.Normalize(mean=cifar10_mean, std=cifar10_std)
     # ])
     if args.img_size == 224:
         transform_val = [
@@ -26,13 +25,10 @@ def get_cifar10(args):
             transforms.CenterCrop(224),  # 实际没必要crop，但写上更标准
             transforms.ToTensor(),
         ]
-        if not radio_input_mode(args):  # RADIO 模式输出 [0,1]，标准化留给模型内部
-            transform_val.append(transforms.Normalize(mean=cifar10_mean, std=cifar10_std))
         transform_val = transforms.Compose(transform_val)
     else:
         transform_val = transforms.Compose([
             transforms.ToTensor(),
-            transforms.Normalize(mean=cifar10_mean, std=cifar10_std)
         ])
     base_dataset = datasets.CIFAR10(args.data_root, train=True, download=True)
     # 从CIFAR10数据集中获取类别名称
@@ -72,12 +68,12 @@ def get_cifar10(args):
 
     # generate datasets
     if args.img_size == 224:
-        train_transform = TransformWS224() if radio_input_mode(args) else TransformWS224(mean=cifar10_mean, std=cifar10_std)
+        train_transform = TransformWS224()
         train_labeled_dataset = CIFAR10SSL(args.data_root, train_labeled_idxs, train=True, transform=train_transform)
         train_unlabeled_dataset = CIFAR10SSL(args.data_root, train_unlabeled_idxs, train=True, transform=train_transform)
     else:
-        train_labeled_dataset = CIFAR10SSL(args.data_root, train_labeled_idxs, train=True, transform=TransformWS32(mean=cifar10_mean, std=cifar10_std))
-        train_unlabeled_dataset = CIFAR10SSL(args.data_root, train_unlabeled_idxs, train=True, transform=TransformWS32(mean=cifar10_mean, std=cifar10_std))
+        train_labeled_dataset = CIFAR10SSL(args.data_root, train_labeled_idxs, train=True, transform=TransformWS32())
+        train_unlabeled_dataset = CIFAR10SSL(args.data_root, train_unlabeled_idxs, train=True, transform=TransformWS32())
     # train_pl_dataset = CIFAR10SSL(args.data_root, train_unlabeled_idxs, train=True, transform=transform_val)
     test_dataset_known = CIFAR10SSL_TEST(args.data_root, train=False, transform=transform_val, download=False, labeled_set=list(range(0,args.no_known)))
     test_dataset_novel = CIFAR10SSL_TEST(args.data_root, train=False, transform=transform_val, download=False, labeled_set=list(range(args.no_known, args.no_class)))
@@ -99,7 +95,6 @@ def get_cifar100(args):
     #                           padding=int(32*0.125),
     #                           padding_mode='reflect'),
     #     transforms.ToTensor(),
-    #     transforms.Normalize(mean=cifar100_mean, std=cifar100_std)])
 
     if args.img_size == 224:
         transform_val = [
@@ -107,13 +102,10 @@ def get_cifar100(args):
             transforms.CenterCrop(224),  # 实际没必要crop，但写上更标准
             transforms.ToTensor(),
         ]
-        if not radio_input_mode(args):  # RADIO 模式输出 [0,1]，标准化留给模型内部
-            transform_val.append(transforms.Normalize(mean=cifar100_mean, std=cifar100_std))
         transform_val = transforms.Compose(transform_val)
     else:
         transform_val = transforms.Compose([
             transforms.ToTensor(),
-            transforms.Normalize(mean=cifar100_mean, std=cifar100_std)
         ])
 
     # generate random labeled/unlabeled split or use a saved labeled/unlabeled split
@@ -152,12 +144,12 @@ def get_cifar100(args):
 
     # generate datasets
     if args.img_size == 224:
-        train_transform = TransformWS224() if radio_input_mode(args) else TransformWS224(mean=cifar100_mean, std=cifar100_std)
+        train_transform = TransformWS224()
         train_labeled_dataset = CIFAR100SSL(args.data_root, train_labeled_idxs, train=True, transform=train_transform)
         train_unlabeled_dataset = CIFAR100SSL(args.data_root, train_unlabeled_idxs, train=True, transform=train_transform)
     else:
-        train_labeled_dataset = CIFAR100SSL(args.data_root, train_labeled_idxs, train=True, transform=TransformWS32(mean=cifar100_mean, std=cifar100_std))
-        train_unlabeled_dataset = CIFAR100SSL(args.data_root, train_unlabeled_idxs, train=True, transform=TransformWS32(mean=cifar100_mean, std=cifar100_std))
+        train_labeled_dataset = CIFAR100SSL(args.data_root, train_labeled_idxs, train=True, transform=TransformWS32())
+        train_unlabeled_dataset = CIFAR100SSL(args.data_root, train_unlabeled_idxs, train=True, transform=TransformWS32())
     
     test_dataset_known = CIFAR100SSL_TEST(args.data_root, train=False, transform=transform_val, download=False, labeled_set=list(range(0, args.no_known)))
     test_dataset_novel = CIFAR100SSL_TEST(args.data_root, train=False, transform=transform_val, download=False, labeled_set=list(range(args.no_known, args.no_class)))

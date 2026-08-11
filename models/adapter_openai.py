@@ -10,6 +10,7 @@ import os
 # from datasets.imagenet100 import GenericTEST
 from datasets.cub import get_cub
 from datasets.stanfordcars import get_stanfordcars
+from datasets.utils import dataset_normalize_stats
 import logging
 # source /etc/profile.d/clash.sh
 # proxy_on
@@ -58,20 +59,13 @@ def adapter_openai(args):
     clip_model = load_clip_to_cpu(backbone_name)
     # clip_model, _ = clip.load("ViT-B/16", device="cuda:5")
     clip_model.float()
-    model = CLIPAdapter(classnames, clip_model, low_dim)
+    model = CLIPAdapter(classnames, clip_model, low_dim, dataset_name=args.dataset)
     for name, param in model.named_parameters():
         if "adapter" in name:
             param.requires_grad_(True)
         else:
             param.requires_grad_(False)
-    # for name, param in model.named_parameters():
-    #     # 判断参数名是否不在需要训练的参数列表中
-    #     if not any(name.startswith(x) for x in ['prototypes', 'concept_prototypes', "proj", "proj2", "prompt_learner"]):
-    #         param.requires_grad_(False)
-    # print("learnable parameters:")
-    # for name, param in model.named_parameters():
-    #     if param.requires_grad:
-    #         print(name)
+
     model.cuda()
     model.get_text_feature(args.dataset, classnames)
     # print(model.original_text_features)
@@ -179,20 +173,34 @@ class ImageEncoder(nn.Module):
         return x
     
 class CLIPAdapter(nn.Module):
-    def __init__(self, classnames, clip_model, low_dim):
+    def __init__(self, classnames, clip_model, low_dim, dataset_name=None):
         super().__init__()
         self.clip_model = clip_model
-        
+
         self.text_encoder = clip_model.transformer
         self.image_encoder = ImageEncoder(clip_model.visual, low_dim)
         self.logit_scale = clip_model.logit_scale
         self.dtype = clip_model.dtype
+        # 数据管道输出 [0,1]，此处在内部补做数据集标准化
+        # （统计量从 datasets 模块导入，输入与原项目逐字节一致）
+        assert dataset_name is not None, "CLIP-family models need dataset_name for internal normalization"
+        mean, std = dataset_normalize_stats(dataset_name)
+        self.register_buffer(
+            "_in_mean", torch.tensor(mean, dtype=torch.float32).view(1, 3, 1, 1)
+        )
+        self.register_buffer(
+            "_in_std", torch.tensor(std, dtype=torch.float32).view(1, 3, 1, 1)
+        )
+
+    def _normalize_input(self, image):
+        return (image - self._in_mean) / self._in_std
 
     def forward(self, image, clip_zs=False, return_feat=False):
+        image = self._normalize_input(image)
         if clip_zs:
             image_features = self.clip_model.encode_image(image)
             image_features = image_features / image_features.norm(dim=-1, keepdim=True)
-            
+
             logits = image_features @ self.original_text_features.T
             if return_feat:
                 return logits, image_features
@@ -207,9 +215,10 @@ class CLIPAdapter(nn.Module):
             if return_feat:
                 return logits, image_features
             else:
-                return logits   
-            
+                return logits
+
     def get_image_feature(self, image):
+        image = self._normalize_input(image)
         image_features = self.image_encoder(image.type(self.dtype))
         image_features = image_features / image_features.norm(dim=-1, keepdim=True)
         return image_features

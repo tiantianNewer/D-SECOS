@@ -7,17 +7,44 @@ import logging
 import torch
 from torch.utils.data import Dataset
 
-# RADIO models expect [0, 1] input — their internal InputConditioner applies
-# OpenAI CLIP normalization itself. In RADIO modes the pipeline therefore
-# emits [0, 1] tensors instead of dataset-normalized ones. The OpenCLIP
-# teacher (which needs normalized input) re-applies the dataset stats
-# internally (see models/adapter_open_clip.py).
-RADIO_MODEL_TYPES = ("adapter_radio", "adapter_radio_full")
+# The data pipeline always emits [0, 1] tensors (ToTensor only, no Normalize).
+# Normalization is the model's job: CLIP-family models re-apply the dataset
+# stats internally (see models/adapter_openai.py / adapter_open_clip.py / ...),
+# while RADIO models normalize inside their own InputConditioner.
 
 
-def radio_input_mode(args) -> bool:
-    """True when the data pipeline should emit [0, 1] tensors (RADIO modes)."""
-    return getattr(args, "model_type", "adapter_openai") in RADIO_MODEL_TYPES
+def dataset_normalize_stats(dataset_name):
+    """
+    Return the (mean, std) the original project's pipeline used for a dataset
+    (authoritative definitions live in datasets/*.py modules).
+
+    CLIP-family models need these to reproduce the original normalized input
+    from the [0, 1] tensors the pipeline now emits.
+    """
+    if dataset_name == "cifar10":
+        from datasets.cifar import cifar10_mean as mean, cifar10_std as std
+    elif dataset_name == "cifar100":
+        from datasets.cifar import cifar100_mean as mean, cifar100_std as std
+    elif dataset_name == "imagenet100":
+        from datasets.imagenet100 import imgnet_mean as mean, imgnet_std as std
+    elif dataset_name == "oxfordpets":
+        from datasets.oxfordpets import imgnet_mean as mean, imgnet_std as std
+    elif dataset_name == "oxfordflowers":
+        from datasets.oxfordflowers import imgnet_mean as mean, imgnet_std as std
+    elif dataset_name == "stanfordcars":
+        from datasets.stanfordcars import imgnet_mean as mean, imgnet_std as std
+    elif dataset_name == "cub":
+        from datasets.cub import imgnet_mean as mean, imgnet_std as std
+    elif dataset_name == "svhn":
+        from datasets.svhn import normal_mean as mean, normal_std as std
+    elif dataset_name == "tinyimagenet":
+        from datasets.tinyimagenet import tinyimagenet_mean as mean, tinyimagenet_std as std
+    else:
+        raise ValueError(
+            f"No dataset normalization stats known for '{dataset_name}'. "
+            f"Add it to dataset_normalize_stats."
+        )
+    return mean, std
 
 def x_u_split_known_novel(labels, lbl_percent, no_classes, lbl_set, unlbl_set, val_percent=False):
     labels = np.array(labels)
@@ -61,85 +88,70 @@ def read_json(fpath):
 
 
 class TransformWS32(object):
-    def __init__(self, mean, std):
+    def __init__(self):
         self.weak = transforms.Compose([
             transforms.RandomHorizontalFlip(),
             transforms.Resize((int(math.floor(32 / 0.875)), int(math.floor(32 / 0.875)))),
             transforms.RandomCrop(size=32,
                                   padding=int(32*0.125),
-                                  padding_mode='reflect')])
+                                  padding_mode='reflect'),
+            transforms.ToTensor()])
         self.strong = transforms.Compose([
             transforms.RandomHorizontalFlip(),
             transforms.Resize((int(math.floor(32 / 0.875)), int(math.floor(32 / 0.875)))),
             transforms.RandomCrop(size=32,
                                   padding=int(32*0.125),
                                   padding_mode='reflect'),
-            RandAugmentMC(n=2, m=10)])
-        self.normalize = transforms.Compose([
-            transforms.ToTensor(),
-            transforms.Normalize(mean=mean, std=std)])
+            RandAugmentMC(n=2, m=10),
+            transforms.ToTensor()])
 
     def __call__(self, x):
-        weak = self.weak(x)
-        strong = self.strong(x)
-        return self.normalize(weak), self.normalize(strong)
+        return self.weak(x), self.strong(x)
 
 
 class TransformWS64(object):
-    def __init__(self, mean, std):
+    def __init__(self):
         self.weak = transforms.Compose([
             transforms.RandomHorizontalFlip(),
             transforms.Resize((int(math.floor(64 / 0.875)), int(math.floor(64 / 0.875)))),
             transforms.RandomCrop(size=64,
                                   padding=int(64*0.125),
-                                  padding_mode='reflect')
-            ])
+                                  padding_mode='reflect'),
+            transforms.ToTensor()])
         self.strong = transforms.Compose([
             transforms.RandomHorizontalFlip(),
             transforms.RandomCrop(size=64,
                                   padding=int(64*0.125),
                                   padding_mode='reflect'),
-            RandAugmentMC(n=2, m=10)])
-        self.normalize = transforms.Compose([
-            transforms.ToTensor(),
-            transforms.Normalize(mean=mean, std=std)])
+            RandAugmentMC(n=2, m=10),
+            transforms.ToTensor()])
 
     def __call__(self, x):
-        weak = self.weak(x)
-        strong = self.strong(x)
-        return self.normalize(weak), self.normalize(strong)
+        return self.weak(x), self.strong(x)
 
 
 class TransformWS224(object):
-    def __init__(self, mean=None, std=None):
+    def __init__(self):
         self.origin = transforms.Compose([
             transforms.Resize(224, interpolation=transforms.InterpolationMode.BICUBIC),  # 保持结构更好
             transforms.CenterCrop(224),
+            transforms.ToTensor(),
         ])
         self.weak = transforms.Compose([
             transforms.RandomHorizontalFlip(),
             transforms.Resize((int(math.floor(224 / 0.875)), int(math.floor(224 / 0.875)))),
             transforms.RandomResizedCrop(224),
+            transforms.ToTensor(),
             ])
         self.strong = transforms.Compose([
             transforms.RandomHorizontalFlip(),
             transforms.Resize((int(math.floor(224 / 0.875)), int(math.floor(224 / 0.875)))),
             transforms.RandomResizedCrop(224),
-            RandAugmentMC(n=2, m=10)])
-        if mean is None or std is None:
-            self.normalize = transforms.Compose([
-                transforms.ToTensor()
-            ])
-        else:
-            self.normalize = transforms.Compose([
-                transforms.ToTensor(),
-                transforms.Normalize(mean=mean, std=std)])
+            RandAugmentMC(n=2, m=10),
+            transforms.ToTensor()])
 
     def __call__(self, x):
-        origin = self.origin(x)
-        weak = self.weak(x)
-        strong = self.strong(x)
-        return self.normalize(origin), self.normalize(weak), self.normalize(strong)
+        return self.origin(x), self.weak(x), self.strong(x)
     
     
 class PseudoLabelDataset(Dataset):

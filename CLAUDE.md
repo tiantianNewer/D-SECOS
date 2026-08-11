@@ -18,12 +18,11 @@ python train.py --dataset cifar10 --data-root /home/dell/ltl/Data/dataset \
 
 # Key hyperparameters
 python train.py --dataset cifar10 --data-root /home/dell/ltl/Data/dataset \
-    --model-type adapter_radio --radio-version-student c-radio_v3-b \
+    --model-type adapter_radio \
     --epochs 100 --batch-size 32 --lr 0.001 \
     --lbl-percent 50 --novel-percent 50 \
     --temperature 0.07
 
-# Available RADIO variants: c-radio_v3-b, c-radio_v3-l, c-radio_v3-h, c-radio_v3-g
 ```
 
 ## Architecture
@@ -53,15 +52,13 @@ Two model types are available via `--model-type`:
 | **Teacher** | OpenCLIP ViT-H-14 (zero-shot) | `models/adapter_open_clip.py` | Same as original — preserves zero-shot for pseudo-labels |
 
 The RADIO teacher (`models/teacher_radio.py`, experimental) trains a projection on labeled data (warmup),
-then uses it for zero-shot. Not recommended for default use — OpenCLIP teacher is more reliable.
-
-The student uses the **local `models/clip/`** module (OpenAI CLIP, modified). The teacher uses the `open_clip` package (laion2B-s32B-b79K weights).
+then uses it for zero-shot.
 
 ### Data Flow (train.py)
 
 1. **Dataset split** (`datasets/datasets.py` → `datasets/cifar.py` etc.): Splits data into labeled (known classes only), unlabeled (all classes), and test sets (known/novel/all)
-2. **Pseudo-labeling** (lines 188-252 of `train.py`): Teacher model runs zero-shot inference on all unlabeled data; top-k confident novel-class predictions become pseudo-labels via `PseudoLabelDataset`
-3. **Training loop** (lines 270-307): Student trained with cross-entropy on labeled + pseudo-labeled + unlabeled batches; teacher provides candidate pseudo-labels via intra/inter-class thresholding on-the-fly
+2. **Pseudo-labeling** (`datasets/datasets.py:get_pseudo_labels`, called from `train.py`): Teacher zero-shot inference on all unlabeled data; top-k confident novel-class predictions become pseudo-labels via `PseudoLabelDataset`. **Deterministic** cached to `datasets/{dataset}`. Cache is skipped for `adapter_radio_full` (warmup-trained teacher varies per run). Delete the pkl to force regeneration.
+3. **Training loop** : Student trained with cross-entropy on labeled + pseudo-labeled + unlabeled batches; teacher provides candidate pseudo-labels via intra/inter-class thresholding on-the-fly
 
 ### Key Components
 
@@ -69,7 +66,7 @@ The student uses the **local `models/clip/`** module (OpenAI CLIP, modified). Th
 - **ImageEncoder** (`adapter_openai.py:137-179`): Wraps ViT visual encoder, replacing transformer blocks with AdapterResidualBlocks that add AdaptFormer residual
 - **Text features**: Pre-computed once from GPT-3 generated prompts (`gpt3_prompts/`), averaged per class, stored as `original_text_features`
 - **TransformWS224** (`datasets/utils.py`): Each image produces 3 views — origin (resize+crop), weak (RandAug), strong (RandAug)
-- **Split files** (`random_splits/`): Pickle files caching labeled/unlabeled splits per dataset/seed
+- **Split files** (`random_splits/`): Pickle files caching labeled/unlabeled splits per dataset
 
 ### Candidate Pseudo-label Selection (utils/utils.py)
 
@@ -89,7 +86,7 @@ cifar10, cifar100, svhn, tinyimagenet, oxfordpets, oxfordflowers, aircraft, stan
 - **ViT-H-14**: Downloaded by `open_clip` from HuggingFace `laion/CLIP-ViT-H-14-laion2B-s32B-b79K` → `./pretrained/models--laion--CLIP-ViT-H-14-laion2B-s32B-b79K/`
 - **c-radio_v3-b_half.pth.tar**: Downloaded via `models/radio_utils.download_radio_checkpoint()` from HF mirror → `./pretrained/`
 - **c-radio_v3-h_half.pth.tar**: Same method → `./pretrained/`
-- RADIO hub code cached at `~/.cache/torch/hub/NVlabs_RADIO_main/` — loaded offline via `importlib` to bypass GitHub access
+- RADIO source repo at `~/ltl/NVlabs_RADIO_main/`
 
 ### RADIO Architecture Details
 
@@ -98,12 +95,15 @@ RADIO is a pure vision model (no text encoder). To integrate with CLIP's text sp
 - CLIP text encoder (ViT-B/16) retained for class text prototypes
 - `models/radio_utils.py` provides `load_radio()`, `download_radio_checkpoint()`, `ProjectionHead`, `RadioImageEncoder`
 - RADIO expects input in [0, 1] range (handled by internal conditioner); resolution adapted to nearest valid multiple of `min_resolution_step`
-- **Warning**: `torch.hub.load("NVlabs/RADIO")` requires GitHub access. The project bypasses this by importing cached hubconf directly.
+- **Warning**: `torch.hub.load("NVlabs/RADIO")` requires GitHub access. The project bypasses this by importing `~/ltl/NVlabs_RADIO_main/hubconf.py` directly via `importlib`.
+
+### Input Normalization (数据管道与模型分工)
+
+The data pipeline **always emits [0, 1] tensors** (no Normalize) — normalization is the model's job:
+- **CLIP-family models** (adapter_openai, adapter_open_clip, lora, coop): re-apply the dataset stats internally via `dataset_normalize_stats()` (datasets/utils.py) + `_in_mean/_in_std` buffers in `forward`. Input is byte-identical to the original pipeline's normalized input.
+- **RADIO models** (adapter_radio, teacher_radio): no project-side normalization — RADIO's internal `InputConditioner` (in `~/ltl/NVlabs_RADIO_main/radio/input_conditioner.py`) applies OpenAI CLIP stats itself.
 
 ## Notes
 
 - Conda env: **`LAST-ViT`** (`/home/dell/anaconda3/envs/LAST-ViT`, Python 3.11, PyTorch 2.12). Do NOT use `environment.yml`.
-- The local clip module requires `bpe_simple_vocab_16e6.txt.gz` in `models/clip/`. If missing, copy from open_clip.
-- Original mode: Only `adapter` and `adapter_proj` parameters are trainable (~1-2M params); CLIP backbones remain frozen.
-- RADIO mode: Only `projection` parameters are trainable (~4-8M params); RADIO + CLIP backbones remain frozen.
 - The code asserts `img_size=224` in args; CIFAR images are upscaled from 32×32 to 224×224.

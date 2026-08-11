@@ -3,6 +3,7 @@ import logging
 import torch
 import torch.nn as nn
 import open_clip  # 关键：使用open_clip框架
+from datasets.utils import dataset_normalize_stats
 from datasets.cub import get_cub
 from torch.utils.data import DataLoader
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Type, Union
@@ -32,43 +33,11 @@ CUSTOM_TEMPLATES = {
     "cub": "a photo of a {}, a type of bird.",
 }
 
-def _dataset_normalize_stats(dataset_name):
-    """
-    返回 224px 数据管道使用的 (mean, std)（权威定义在 datasets/*.py 模块中）。
-
-    RADIO 模式下管道输出 [0,1] 张量（RADIO 内部自己做 CLIP 标准化），但本模型
-    （OpenCLIP 教师）需要标准化输入，因此在此导入数据集统计量补做标准化，
-    使其输入与非 RADIO 模式完全一致。
-    """
-    if dataset_name == "cifar10":
-        from datasets.cifar import cifar10_mean as mean, cifar10_std as std
-    elif dataset_name == "cifar100":
-        from datasets.cifar import cifar100_mean as mean, cifar100_std as std
-    elif dataset_name == "imagenet100":
-        from datasets.imagenet100 import imgnet_mean as mean, imgnet_std as std
-    elif dataset_name == "oxfordpets":
-        from datasets.oxfordpets import imgnet_mean as mean, imgnet_std as std
-    elif dataset_name == "oxfordflowers":
-        from datasets.oxfordflowers import imgnet_mean as mean, imgnet_std as std
-    elif dataset_name == "stanfordcars":
-        from datasets.stanfordcars import imgnet_mean as mean, imgnet_std as std
-    elif dataset_name == "cub":
-        from datasets.cub import imgnet_mean as mean, imgnet_std as std
-    else:
-        raise ValueError(
-            f"No dataset normalization stats known for '{dataset_name}' in RADIO mode. "
-            f"Add it to _dataset_normalize_stats."
-        )
-    return mean, std
-
-
 def adapter_open_clip(args):
     """
     加载open_clip的ViT-H-14模型（替代原OpenAI CLIP加载逻辑）
     args需包含：low_dim（Adapter瓶颈维度）、classname（类别名列表）
     """
-    # RADIO 模式下管道输出 [0,1]，教师需内部补做数据集标准化
-    radio_mode = getattr(args, "model_type", "adapter_openai") in ("adapter_radio", "adapter_radio_full")
     # 1. 加载open_clip预训练模型（ViT-H-14 + laion2B-s32B-b79K）
     clip_model, _, _ = open_clip.create_model_and_transforms(
         model_name="ViT-H-14",
@@ -86,7 +55,6 @@ def adapter_open_clip(args):
         clip_model=clip_model,
         low_dim=low_dim,
         device=device,
-        normalize_input=radio_mode,
         dataset_name=args.dataset,
     )
 
@@ -311,7 +279,7 @@ class ImageEncoder(nn.Module):
 
 class CLIPAdapter(nn.Module):
     """完整的带Adapter的open_clip模型：视觉Encoder+文本Encoder+逻辑计算"""
-    def __init__(self, classnames, clip_model, low_dim, device, normalize_input=False, dataset_name=None):
+    def __init__(self, classnames, clip_model, low_dim, device, dataset_name=None):
         super().__init__()
         self.clip_model = clip_model  # open-clip 3.2.0 CLIP 实例
         self.dtype = next(clip_model.parameters()).dtype  # 3.2.0 无 dtype 属性，从参数取
@@ -326,20 +294,16 @@ class CLIPAdapter(nn.Module):
             device=self.device
         )
         self.logit_scale = clip_model.logit_scale
-        # RADIO 模式下管道输出 [0,1]，此处在内部补做数据集标准化
-        # （统计量从 datasets 模块导入，输入与非 RADIO 模式逐字节一致）
-        if normalize_input:
-            assert dataset_name is not None, "normalize_input=True requires dataset_name"
-            mean, std = _dataset_normalize_stats(dataset_name)
-            self.register_buffer(
-                "_in_mean", torch.tensor(mean, dtype=torch.float32, device=device).view(1, 3, 1, 1)
-            )
-            self.register_buffer(
-                "_in_std", torch.tensor(std, dtype=torch.float32, device=device).view(1, 3, 1, 1)
-            )
-        else:
-            self._in_mean = None
-            self._in_std = None
+        # 数据管道输出 [0,1]，此处在内部补做数据集标准化
+        # （统计量从 datasets 模块导入，输入与原项目逐字节一致）
+        assert dataset_name is not None, "CLIP-family models need dataset_name for internal normalization"
+        mean, std = dataset_normalize_stats(dataset_name)
+        self.register_buffer(
+            "_in_mean", torch.tensor(mean, dtype=torch.float32, device=device).view(1, 3, 1, 1)
+        )
+        self.register_buffer(
+            "_in_std", torch.tensor(std, dtype=torch.float32, device=device).view(1, 3, 1, 1)
+        )
 
     def forward(self, image, clip_zs=False, return_feat=False):
         """前向传播：支持带Adapter的推理/原CLIP零样本推理"""

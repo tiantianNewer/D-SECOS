@@ -7,4 +7,11 @@ events.out*
 *.txt.gz
 .DS_Store
 paper
+radio_paper
 outputs
+
+# 伪标签缓存
+datasets/cifar10
+datasets/cifar100
+datasets/cub
+datasets/imagenet100

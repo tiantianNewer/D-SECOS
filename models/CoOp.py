@@ -9,6 +9,7 @@ import os
 # from datasets.imagenet100 import GenericTEST
 from datasets.cub import get_cub
 from datasets.stanfordcars import get_stanfordcars
+from datasets.utils import dataset_normalize_stats
 import logging
 # source /etc/profile.d/clash.sh
 # proxy_on
@@ -59,7 +60,7 @@ def coop(args):
     clip_model = load_clip_to_cpu(backbone_name)
     # clip_model, _ = clip.load("ViT-B/16", device="cuda:5")
     clip_model.float()
-    model = CoOp(classnames, clip_model, n_ctx, ctx_init, ctp)
+    model = CoOp(classnames, clip_model, n_ctx, ctx_init, ctp, dataset_name=args.dataset)
     for name, param in model.named_parameters():
         if "prompt_learner" not in name:
             param.requires_grad_(False)
@@ -250,18 +251,31 @@ class PromptLearner(nn.Module):
 
 
 class CoOp(nn.Module):
-    def __init__(self, classnames, clip_model, n_ctx=16, ctx_init="", ctp="end"):
+    def __init__(self, classnames, clip_model, n_ctx=16, ctx_init="", ctp="end", dataset_name=None):
         super().__init__()
         self.clip_model = clip_model
-        
+
         self.prompt_learner = PromptLearner(classnames, clip_model, n_ctx, ctx_init, ctp)
         self.tokenized_prompts = self.prompt_learner.tokenized_prompts  # [3, 77], tokenized "a photo of a dog/cat"
         self.image_encoder = clip_model.visual
         self.text_encoder = TextEncoder(clip_model)
         self.logit_scale = clip_model.logit_scale
         self.dtype = clip_model.dtype
+        # 数据管道输出 [0,1]，此处在内部补做数据集标准化
+        assert dataset_name is not None, "CLIP-family models need dataset_name for internal normalization"
+        mean, std = dataset_normalize_stats(dataset_name)
+        self.register_buffer(
+            "_in_mean", torch.tensor(mean, dtype=torch.float32).view(1, 3, 1, 1)
+        )
+        self.register_buffer(
+            "_in_std", torch.tensor(std, dtype=torch.float32).view(1, 3, 1, 1)
+        )
+
+    def _normalize_input(self, image):
+        return (image - self._in_mean) / self._in_std
 
     def forward(self, image, clip_zs=False):
+        image = self._normalize_input(image)
         if clip_zs == False:
             image_features = self.image_encoder(image.type(self.dtype))
 

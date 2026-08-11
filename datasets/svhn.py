@@ -15,11 +15,9 @@ def get_svhn(args):
                               padding=int(32*0.125),
                               padding_mode='reflect'),
         transforms.ToTensor(),
-        transforms.Normalize(mean=normal_mean, std=normal_std)
     ])
     transform_val = transforms.Compose([
         transforms.ToTensor(),
-        transforms.Normalize(mean=normal_mean, std=normal_std)
     ])
 
     # generate random labeled/unlabeled split or use a saved labeled/unlabeled split
@@ -48,8 +46,8 @@ def get_svhn(args):
             assert len(train_labeled_idxs) == len(train_unlabeled_idxs)
 
     # generate datasets
-    train_labeled_dataset = SVHNSSL(args.data_root, train_labeled_idxs, split='train', transform=TransformWS32(mean=normal_mean, std=normal_std))
-    train_unlabeled_dataset = SVHNSSL(args.data_root, train_unlabeled_idxs, split='train', transform=TransformWS32(mean=normal_mean, std=normal_std))
+    train_labeled_dataset = SVHNSSL(args.data_root, train_labeled_idxs, split='train', transform=TransformWS32())
+    train_unlabeled_dataset = SVHNSSL(args.data_root, train_unlabeled_idxs, split='train', transform=TransformWS32())
     # train_pl_dataset = SVHNSSL(args.data_root, train_unlabeled_idxs, split='train', transform=transform_val)
     test_dataset_known = SVHNSSL_TEST(args.data_root, split='test', transform=transform_val, download=True, labeled_set=list(range(0,args.no_known)))
     test_dataset_novel = SVHNSSL_TEST(args.data_root, split='test', transform=transform_val, download=False, labeled_set=list(range(args.no_known, args.no_class)))

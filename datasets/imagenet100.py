@@ -3,7 +3,7 @@ from torchvision import datasets, transforms
 import pickle
 import os
 from PIL import Image
-from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64, radio_input_mode
+from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64
 import logging
 imgnet_mean, imgnet_std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 
@@ -22,8 +22,6 @@ def get_dataset224(args):
         transforms.CenterCrop(224),
         transforms.ToTensor(),
     ]
-    if not radio_input_mode(args):  # RADIO 模式输出 [0,1]，标准化留给模型内部
-        transform_val.append(transforms.Normalize(mean=imgnet_mean, std=imgnet_std))
     transform_val = transforms.Compose(transform_val)
 
     # generate random labeled/unlabeled split or use a saved labeled/unlabeled split
@@ -56,7 +54,7 @@ def get_dataset224(args):
     #         assert len(train_labeled_idxs) == len(train_unlabeled_idxs)
 
     # generate datasets
-    train_transform = TransformWS224() if radio_input_mode(args) else TransformWS224(mean=imgnet_mean, std=imgnet_std)
+    train_transform = TransformWS224()
     train_labeled_dataset = GenericSSL(os.path.join(args.data_root, 'train'), train_labeled_idxs, transform=train_transform)
     train_unlabeled_dataset = GenericSSL(os.path.join(args.data_root, 'train'), train_unlabeled_idxs, transform=train_transform)
     test_dataset_known = GenericTEST(os.path.join(args.data_root, 'val'), no_class=args.no_class, transform=transform_val, labeled_set=list(range(0, args.no_known)))

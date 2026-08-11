@@ -30,18 +30,14 @@ RADIO_CONFIGS = {
                      "url": "https://huggingface.co/nvidia/C-RADIOv3-H/resolve/main/c-radio_v3-h_half.pth.tar?download=true"},
 }
 
-# Local cache for RADIO hub directory to avoid re-downloading
-_HUB_CACHE_DIR = None
+# RADIO source repo (NVlabs/RADIO) moved to ~/ltl/NVlabs_RADIO_main for
+# easy inspection; loaded offline via importlib to bypass GitHub access.
+RADIO_REPO_DIR = os.path.join(os.path.expanduser("~"), "ltl", "NVlabs_RADIO_main")
 
 
 def get_hub_cache_dir() -> str:
-    """Get or create the torch hub cache directory for RADIO."""
-    global _HUB_CACHE_DIR
-    if _HUB_CACHE_DIR is None:
-        _HUB_CACHE_DIR = os.path.join(
-            os.path.expanduser("~"), ".cache", "torch", "hub", "NVlabs_RADIO_main"
-        )
-    return _HUB_CACHE_DIR
+    """Get the RADIO source repo directory."""
+    return RADIO_REPO_DIR
 
 
 def _mirror_url(url: str) -> str:
@@ -100,11 +96,8 @@ def download_radio_checkpoint(
 
 
 def _get_hub_dir() -> str:
-    """Get the local torch.hub cache directory for NVlabs/RADIO."""
-    hub_dir = os.path.join(
-        os.path.expanduser("~"), ".cache", "torch", "hub", "NVlabs_RADIO_main"
-    )
-    return hub_dir
+    """Get the local RADIO source repo directory."""
+    return RADIO_REPO_DIR
 
 
 def _load_from_hubconf(version: str, device: str, progress: bool) -> nn.Module:
@@ -163,7 +156,7 @@ def load_radio(
     3. Otherwise, download from HuggingFace via torch.hub.
 
     In environments without GitHub access, the RADIO hub repo must be
-    pre-cached at ~/.cache/torch/hub/NVlabs_RADIO_main/ and checkpoints
+    pre-cached at ~/ltl/NVlabs_RADIO_main/ and checkpoints
     pre-downloaded via download_radio_checkpoint().
 
     Args:
@@ -240,26 +233,6 @@ def get_summary_dim(radio_model: nn.Module) -> int:
     return radio_model.model.embed_dim
 
 
-def get_nearest_resolution(
-    radio_model: nn.Module, height: int, width: int
-) -> Tuple[int, int]:
-    """
-    Get the nearest valid input resolution for a RADIO model.
-
-    RADIO requires input dimensions to be multiples of min_resolution_step
-    (typically patch_size × window_size).
-
-    Args:
-        radio_model: Loaded RADIOModel instance.
-        height, width: Desired input resolution.
-
-    Returns:
-        (height, width) tuple of nearest valid resolution.
-    """
-    res = radio_model.get_nearest_supported_resolution(height, width)
-    return res.height, res.width
-
-
 class ProjectionHead(nn.Module):
     """
     MLP projection from RADIO summary space to CLIP text embedding space.
@@ -328,7 +301,8 @@ class RadioImageEncoder(nn.Module):
         """
         # Adapt resolution if needed
         h, w = x.shape[-2:]
-        nearest_h, nearest_w = get_nearest_resolution(self.radio_model, h, w)
+        res = self.radio_model.get_nearest_supported_resolution(h, w) # Get the nearest valid input resolution for a RADIO model.
+        nearest_h, nearest_w = res.height, res.width
         if (h, w) != (nearest_h, nearest_w):
             x = F.interpolate(x, size=(nearest_h, nearest_w), mode="bilinear", align_corners=False)
 

@@ -9,6 +9,7 @@ from torchvision import transforms
 import os
 # from datasets.imagenet100 import GenericTEST
 from datasets.cub import get_cub
+from datasets.utils import dataset_normalize_stats
 from datasets.stanfordcars import get_stanfordcars
 import logging
 import torch.nn.functional as F
@@ -60,7 +61,7 @@ def lora(args):
     clip_model = load_clip_to_cpu(backbone_name)
     # clip_model, _ = clip.load("ViT-B/16", device="cuda:5")
     clip_model.float()
-    model = CLIPLoRA(classnames, clip_model, low_dim)
+    model = CLIPLoRA(classnames, clip_model, low_dim, dataset_name=args.dataset)
     for name, param in model.named_parameters():
         if "lora" in name:
             param.requires_grad_(True)
@@ -285,16 +286,29 @@ class ImageEncoder(nn.Module):
         return x
     
 class CLIPLoRA(nn.Module):
-    def __init__(self, classnames, clip_model, low_dim):
+    def __init__(self, classnames, clip_model, low_dim, dataset_name=None):
         super().__init__()
         self.clip_model = clip_model
-        
+
         self.text_encoder = clip_model.transformer
         self.image_encoder = ImageEncoder(clip_model.visual, low_dim)
         self.logit_scale = clip_model.logit_scale
         self.dtype = clip_model.dtype
+        # 数据管道输出 [0,1]，此处在内部补做数据集标准化
+        assert dataset_name is not None, "CLIP-family models need dataset_name for internal normalization"
+        mean, std = dataset_normalize_stats(dataset_name)
+        self.register_buffer(
+            "_in_mean", torch.tensor(mean, dtype=torch.float32).view(1, 3, 1, 1)
+        )
+        self.register_buffer(
+            "_in_std", torch.tensor(std, dtype=torch.float32).view(1, 3, 1, 1)
+        )
+
+    def _normalize_input(self, image):
+        return (image - self._in_mean) / self._in_std
 
     def forward(self, image, clip_zs=False, return_feat=False):
+        image = self._normalize_input(image)
         if clip_zs == False:
             image_features = self.image_encoder(image.type(self.dtype))
             image_features = image_features / image_features.norm(dim=-1, keepdim=True)
@@ -318,6 +332,7 @@ class CLIPLoRA(nn.Module):
                 return logits
             
     def get_image_feature(self, image):
+        image = self._normalize_input(image)
         image_features = self.image_encoder(image.type(self.dtype))
         image_features = image_features / image_features.norm(dim=-1, keepdim=True)
         return image_features

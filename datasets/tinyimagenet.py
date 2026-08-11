@@ -15,11 +15,11 @@ def get_tinyimagenet(args):
                                   padding=int(64*0.125),
                                   padding_mode='reflect'),
         transforms.ToTensor(),
-        transforms.Normalize(mean=tinyimagenet_mean, std=tinyimagenet_std)])
+    ])
 
     transform_val = transforms.Compose([
         transforms.ToTensor(),
-        transforms.Normalize(mean=tinyimagenet_mean, std=tinyimagenet_std)])
+    ])
 
     # generate random labeled/unlabeled split or use a saved labeled/unlabeled split
     if not os.path.exists(args.ssl_indexes):
@@ -51,8 +51,8 @@ def get_tinyimagenet(args):
             assert len(train_labeled_idxs) == len(train_unlabeled_idxs)
 
     # generate datasets
-    train_labeled_dataset = GenericSSL(os.path.join(args.data_root, 'train'), train_labeled_idxs, transform=TransformWS64(mean=tinyimagenet_mean, std=tinyimagenet_std))
-    train_unlabeled_dataset = GenericSSL(os.path.join(args.data_root, 'train'), train_unlabeled_idxs, transform=TransformWS64(mean=tinyimagenet_mean, std=tinyimagenet_std))
+    train_labeled_dataset = GenericSSL(os.path.join(args.data_root, 'train'), train_labeled_idxs, transform=TransformWS64())
+    train_unlabeled_dataset = GenericSSL(os.path.join(args.data_root, 'train'), train_unlabeled_idxs, transform=TransformWS64())
     # train_pl_dataset = GenericSSL(os.path.join(args.data_root, 'train'), train_unlabeled_idxs, transform=transform_val)
     test_dataset_known = GenericTEST(os.path.join(args.data_root, 'test'), no_class=args.no_class, transform=transform_val, labeled_set=list(range(0,args.no_known)))
     test_dataset_novel = GenericTEST(os.path.join(args.data_root, 'test'), no_class=args.no_class, transform=transform_val, labeled_set=list(range(args.no_known, args.no_class)))

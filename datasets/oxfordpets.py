@@ -4,7 +4,7 @@ from torch.utils.data import Dataset
 import pickle
 import os
 from PIL import Image
-from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64, read_json, radio_input_mode
+from .utils import x_u_split_known_novel, TransformWS224, TransformWS32, TransformWS64, read_json
 from collections import defaultdict
 import json
 from scipy.io import loadmat
@@ -27,8 +27,6 @@ def get_oxfordpets(args):
         transforms.CenterCrop(224),
         transforms.ToTensor(),
     ]
-    if not radio_input_mode(args):  # RADIO 模式输出 [0,1]，标准化留给模型内部
-        transform_val.append(transforms.Normalize(mean=imgnet_mean, std=imgnet_std))
     transform_val = transforms.Compose(transform_val)
     filepath = os.path.join("/home/lhz/data/oxford_pets", "split_zhou_OxfordPets.json")
     image_dir = f"/home/lhz/data/oxford_pets/images"
@@ -90,7 +88,7 @@ def get_oxfordpets(args):
     #         assert len(train_labeled_idxs) == len(train_unlabeled_idxs)
 
     # generate datasets
-    train_transform = TransformWS224() if radio_input_mode(args) else TransformWS224(imgnet_mean, imgnet_std)
+    train_transform = TransformWS224()
     train_labeled_dataset = GenericSSL(data, targets, train_labeled_idxs, transform=train_transform)
     train_unlabeled_dataset = GenericSSL(data, targets, train_unlabeled_idxs, transform=train_transform)
     
