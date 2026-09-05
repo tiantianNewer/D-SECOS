@@ -10,6 +10,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple, Type, Union
 import os
 os.environ["TRANSFORMERS_OFFLINE"] = "1"  # Hugging Face 离线模式
 os.environ["OPENCLIP_OFFLINE"] = "1"      # open_clip 自定义环境变量
+from models.pretrained import load_open_clip_to_device
 
 CUSTOM_TEMPLATES = {
     "OxfordPets": "a photo of a {}, a type of pet.",
@@ -39,7 +40,7 @@ def adapter_open_clip(args):
     args需包含：low_dim（Adapter瓶颈维度）、classname（类别名列表）
     """
     # 1. 加载open_clip预训练模型（ViT-H-14 + laion2B-s32B-b79K）
-    clip_model, _, _ = open_clip.create_model_and_transforms(
+    clip_model, _, _ = load_open_clip_to_device(
         model_name="ViT-H-14",
         pretrained="laion2B-s32B-b79K",
         cache_dir="./pretrained",

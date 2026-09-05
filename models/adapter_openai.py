@@ -12,6 +12,7 @@ from datasets.cub import get_cub
 from datasets.stanfordcars import get_stanfordcars
 from datasets.utils import dataset_normalize_stats
 import logging
+from models.pretrained import load_clip_to_cpu
 # source /etc/profile.d/clash.sh
 # proxy_on
 
@@ -39,19 +40,6 @@ CUSTOM_TEMPLATES = {
 
 _tokenizer = _Tokenizer()
 
-def load_clip_to_cpu(backbone_name):
-    url = clip._MODELS[backbone_name]
-    model_path = clip._download(url, root="./pretrained")
-    logging.info("Pretrained clip model parameters will be saved in {}".format(model_path))
-    try:
-        # loading JIT archive
-        model = torch.jit.load(model_path, map_location="cpu").eval()
-        state_dict = None
-    except RuntimeError:
-        state_dict = torch.load(model_path, map_location="cpu")
-    model = clip.build_model(state_dict or model.state_dict())
-    return model
-   
 def adapter_openai(args):
     backbone_name = "ViT-B/16"
     classnames = args.classname

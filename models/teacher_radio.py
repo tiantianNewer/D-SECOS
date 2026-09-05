@@ -18,6 +18,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import open_clip
+from models.pretrained import load_open_clip_to_device
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 
@@ -80,7 +81,7 @@ def teacher_radio(args):
     logging.info(f"RADIO teacher summary_dim={summary_dim}")
 
     # 2. Load OpenCLIP model to get text encoder (ViT-H-14 text dim = 1024)
-    clip_model, _, _ = open_clip.create_model_and_transforms(
+    clip_model, _, _ = load_open_clip_to_device(
         model_name="ViT-H-14",
         pretrained="laion2B-s32B-b79K",
         cache_dir="./pretrained",

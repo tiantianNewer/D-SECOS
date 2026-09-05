@@ -19,6 +19,7 @@ from models.radio_utils import (
     ProjectionHead,
     RadioImageEncoder,
 )
+from models.pretrained import load_clip_text_encoder_to_cpu
 
 _tokenizer = _Tokenizer()
 
@@ -43,20 +44,6 @@ CUSTOM_TEMPLATES = {
     "imagenet100": "a photo of a {}.",
     "cub": "a photo of a {}, a type of bird.",
 }
-
-
-def load_clip_text_encoder_to_cpu(backbone_name: str = "ViT-B/16"):
-    """Load CLIP model to get the text encoder only."""
-    url = clip._MODELS[backbone_name]
-    model_path = clip._download(url, root="./pretrained")
-    logging.info(f"Loading CLIP text encoder from {model_path}")
-    try:
-        model = torch.jit.load(model_path, map_location="cpu").eval()
-        state_dict = None
-    except RuntimeError:
-        state_dict = torch.load(model_path, map_location="cpu")
-    model = clip.build_model(state_dict or model.state_dict())
-    return model
 
 
 def adapter_radio(args):

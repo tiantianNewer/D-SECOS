@@ -57,6 +57,8 @@ def main():
                         help='warmup epochs for teacher projection (RADIO mode only)')
     parser.add_argument('--supcon-temperature', default=0.07, type=float,
                         help='temperature for supervised contrastive loss')
+    parser.add_argument('--unmasked-kl-weight', default=0.1, type=float,
+                        help='weight for teacher-student KL on unmasked unlabeled samples')
     # parser.add_argument('--mixup-alpha', default=0.2, type=float)
     # parser.add_argument('--consistency-weight', type=float, default=1.0, help='Weight for consistency regularization loss')
     args = parser.parse_args()
@@ -107,7 +109,12 @@ def main():
     elif args.dataset == 'cub':
         args.no_class = 200
 
-    args.data_root = os.path.join(args.data_root, args.dataset)
+    # Accept either the dataset parent directory or a path that already ends
+    # with the dataset name (the latter is convenient for shell commands).
+    data_root = os.path.abspath(os.path.expanduser(args.data_root))
+    if os.path.basename(os.path.normpath(data_root)).lower() != args.dataset.lower():
+        data_root = os.path.join(data_root, args.dataset)
+    args.data_root = data_root
     os.makedirs(args.split_root, exist_ok=True)
 
     # Load dataset
@@ -346,19 +353,15 @@ def train(args, lbl_loader, unlbl_loader, pseudo_label_dataloader, model, optimi
             # pseudo_accuracy = correct_filter / total_filter if total_filter > 0 else 0.0
             # logging.info(f"[Batch {batch_idx}] Pseudo-label Accuracy Filter: {pseudo_accuracy:.4f} ({correct_filter}/{total_filter})")
 
-        # mask = torch.tensor([0], device=inputs_l.device)
-        if mask.sum() > 0:
-            img_concat = torch.cat([inputs_l_w, inputs_p_w, inputs_u_w, inputs_l_s, inputs_p_s, inputs_u_s], dim=0)
+        # Always run both unlabeled views.  Unmasked samples use the soft
+        # teacher target below even when no hard pseudo-label was selected.
+        img_concat = torch.cat([inputs_l_w, inputs_p_w, inputs_u_w, inputs_l_s, inputs_p_s, inputs_u_s], dim=0)
         # img_feat_concat = model.get_image_feature(img_concat)  # (batch_l+batch_p+batch_u, dim)
         # img_feat_l, img_feat_p, img_feat_u, img_feat_l_s, img_feat_p_s, img_feat_u_s = torch.split(img_feat_concat, [batch_l, batch_p, batch_u, batch_l, batch_p, batch_u], dim=0)
-            logits_concat = model(img_concat)
-            logits_l, logits_p, logits_u, logits_l_s, logits_p_s, logits_u_s = torch.split(logits_concat, [batch_l, batch_p, batch_u, batch_l, batch_p, batch_u], dim=0)
-        else:
-            img_concat = torch.cat([inputs_l_w, inputs_p_w, inputs_l_s, inputs_p_s], dim=0)
-        # img_feat_concat = model.get_image_feature(img_concat)  # (batch_l+batch_p+batch_u, dim)
-        # img_feat_l, img_feat_p, img_feat_u, img_feat_l_s, img_feat_p_s, img_feat_u_s = torch.split(img_feat_concat, [batch_l, batch_p, batch_u, batch_l, batch_p, batch_u], dim=0)
-            logits_concat = model(img_concat)
-            logits_l, logits_p, logits_l_s, logits_p_s = torch.split(logits_concat, [batch_l, batch_p, batch_l, batch_p], dim=0)
+        logits_concat = model(img_concat)
+        logits_l, logits_p, logits_u, logits_l_s, logits_p_s, logits_u_s = torch.split(
+            logits_concat, [batch_l, batch_p, batch_u, batch_l, batch_p, batch_u], dim=0
+        )
         
         # logit_scale = model.logit_scale.exp()
         # logits_l = logit_scale * (img_feat_l @ text_features_all.T)
@@ -383,11 +386,30 @@ def train(args, lbl_loader, unlbl_loader, pseudo_label_dataloader, model, optimi
             u_ce_loss = F.cross_entropy(logits_u[mask], pseudo_label[mask])
             u_ce_loss_s = F.cross_entropy(logits_u_s[mask], pseudo_label[mask])
             loss += u_ce_loss + u_ce_loss_s
+
+        # The student forward applies CLIP's learned logit scale, while the
+        # teacher zero-shot branch returns cosine logits.  Calibrate them before
+        # applying the shared distillation temperature.
+        student_scale = model.logit_scale.exp().detach().clamp_min(1e-6)
+        unmasked = ~mask
+        u_kl_loss_w = masked_teacher_kl_loss(
+            logits_u / student_scale,
+            output,
+            unmasked,
+            temperature=args.temperature,
+        )
+        u_kl_loss_s = masked_teacher_kl_loss(
+            logits_u_s / student_scale,
+            output,
+            unmasked,
+            temperature=args.temperature,
+        )
+        u_kl_loss = 0.5 * (u_kl_loss_w + u_kl_loss_s)
+        loss += args.unmasked_kl_weight * u_kl_loss
             
         
         # 损失更新（原逻辑不变）
-        # losses.update(loss.item(), batch_l + batch_p + batch_u)
-        losses.update(loss.item(), batch_l + batch_p + (mask.sum().item() if mask.sum() > 0 else 0))
+        losses.update(loss.item(), batch_l + batch_p + batch_u)
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
@@ -415,6 +437,7 @@ def train(args, lbl_loader, unlbl_loader, pseudo_label_dataloader, model, optimi
                 loss=losses.avg,
                 lr=optimizer.param_groups[0]['lr'],
             )
+            msg += f". u_kl: {u_kl_loss.item():.4f}. unmasked: {unmasked.sum().item()}"
             p_bar.set_description(msg)
             p_bar.update()
             if batch_idx % 5 == 0:

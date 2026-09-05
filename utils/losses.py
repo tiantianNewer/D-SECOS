@@ -151,6 +151,45 @@ def info_nce_logits(features, n_views=2, temperature=1.0, device=None):
     return logits, labels
 
 
+def masked_teacher_kl_loss(
+        student_logits,
+        teacher_logits,
+        sample_mask,
+        temperature=1.0,
+):
+    """Confidence-weighted teacher-to-student KL distillation on a subset.
+
+    ``teacher_logits`` are treated as a detached soft target.  The mask selects
+    the samples that should contribute (for example, the samples not accepted
+    for hard pseudo-label training).  An empty selection returns a differentiable
+    zero scalar so callers can use the result unconditionally.
+    """
+    if student_logits.ndim != 2 or teacher_logits.ndim != 2:
+        raise ValueError("student_logits and teacher_logits must be 2-D tensors")
+    if student_logits.shape != teacher_logits.shape:
+        raise ValueError("student_logits and teacher_logits must have the same shape")
+    if sample_mask.ndim != 1 or sample_mask.shape[0] != student_logits.shape[0]:
+        raise ValueError("sample_mask must have shape [batch_size]")
+    if temperature <= 0:
+        raise ValueError("temperature must be positive")
+
+    sample_mask = sample_mask.to(device=student_logits.device, dtype=torch.bool)
+    if not sample_mask.any():
+        return student_logits.sum() * 0.0
+
+    selected_student = student_logits[sample_mask]
+    selected_teacher = teacher_logits.detach()[sample_mask]
+    teacher_prob = F.softmax(selected_teacher / temperature, dim=1)
+    student_log_prob = F.log_softmax(selected_student / temperature, dim=1)
+    per_sample_kl = F.kl_div(
+        student_log_prob,
+        teacher_prob,
+        reduction='none',
+    ).sum(dim=1)
+    confidence = teacher_prob.max(dim=1).values.detach()
+    return (per_sample_kl * confidence).sum() / selected_student.shape[0]
+
+
 def loss_entropy_w(input_, weight):
     epsilon = 1e-5
     entropy = torch.sum(-input_ * torch.log(input_ + epsilon), dim=1)
