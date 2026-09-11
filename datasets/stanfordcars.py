@@ -155,5 +155,4 @@ class GenericTEST(Dataset):
         if self.transform:
             img = self.transform(img)
         return img, self.targets[index]
-    
-    
+

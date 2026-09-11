@@ -3,7 +3,6 @@ from .CoOp import coop
 from .adapter_openai import adapter_openai
 from .adapter_open_clip import adapter_open_clip
 from .adapter_radio import adapter_radio
-from .teacher_radio import teacher_radio
 from .LoRA import lora
 import logging
 
@@ -16,7 +15,7 @@ def build_model(args, ema=False):
         args: Must contain `model_type`:
               - 'adapter_openai' (default): Original CLIP ViT-B/16 + AdaptFormer student
                                            + OpenCLIP ViT-H-14 teacher
-              - 'adapter_radio': RADIO + Projection MLP student + RADIO teacher
+              - 'adapter_radio': RADIO + Projection MLP student + OpenCLIP ViT-H-14 teacher
         ema: If True, detach student model parameters (EMA mode).
 
     Returns:
@@ -29,11 +28,6 @@ def build_model(args, ema=False):
         logging.info("Building RADIO-based student + OpenCLIP teacher...")
         model = adapter_radio(args)
         teacher_model = adapter_open_clip(args)
-    elif model_type == 'adapter_radio_full':
-        # RADIO student + RADIO teacher (experimental: teacher needs warmup training)
-        logging.info("Building RADIO-based student + RADIO teacher (full)...")
-        model = adapter_radio(args)
-        teacher_model = teacher_radio(args)
     else:
         # Default: original architecture
         model = adapter_openai(args)

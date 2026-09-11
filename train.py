@@ -49,12 +49,9 @@ def main():
     parser.add_argument('--low-dim', default=10, type=int, help='low dimension for adapter')
     # RADIO model options
     parser.add_argument('--model-type', default='adapter_openai', type=str,
-                        choices=['adapter_openai', 'adapter_open_clip', 'lora', 'coop', 'adapter_radio', 'adapter_radio_full'],
+                        choices=['adapter_openai', 'adapter_radio'],
                         help='model architecture type')
     # radio-version-student: c-radio_v3-b
-    # radio-version-teacher: c-radio_v3-h
-    parser.add_argument('--radio-teacher-warmup-epochs', default=10, type=int,
-                        help='warmup epochs for teacher projection (RADIO mode only)')
     parser.add_argument('--supcon-temperature', default=0.07, type=float,
                         help='temperature for supervised contrastive loss')
     # parser.add_argument('--mixup-alpha', default=0.2, type=float)
@@ -141,17 +138,6 @@ def main():
     model, teacher_model = build_model(args)
     # ema = EMA(model, decay=0.999)
     # ema_model = build_model(args,ema=True)
-
-    # RADIO teacher warmup: only needed in full RADIO mode
-    if args.model_type == 'adapter_radio_full':
-        from models.teacher_radio import warmup_teacher_projection
-        logging.info("Starting RADIO teacher warmup...")
-        warmup_teacher_projection(
-            teacher=teacher_model,
-            labeled_loader=lbl_loader,
-            args=args,
-            epochs=args.radio_teacher_warmup_epochs,
-        )
 
     logging.info(' | '.join(f'{k}={v}' for k, v in vars(args).items() if k != "classname"))
     

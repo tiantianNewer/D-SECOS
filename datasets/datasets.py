@@ -48,9 +48,8 @@ def get_pseudo_labels(args, teacher_model, unlbl_loader, lbl_dataset):
     按置信度排序取 topk，与 DataLoader 遍历顺序无关，因此与随机种子
     无关，可以安全缓存。
 
-    注意：adapter_radio_full 的教师经 warmup 训练（依赖随机性），每次
-    运行权重不同，伪标签也会不同，故该模式禁用缓存。删除缓存 pkl
-    文件可强制重新生成（例如更新了教师权重后）。
+    教师始终使用冻结的 OpenCLIP zero-shot 模型，因此在数据划分、提示词
+    和温度不变时伪标签可以安全缓存。删除缓存 pkl 文件可强制重新生成。
 
     Returns:
         (pseudo_label_dataloader, correct, total)
@@ -60,11 +59,10 @@ def get_pseudo_labels(args, teacher_model, unlbl_loader, lbl_dataset):
     os.makedirs(cache_dir, exist_ok=True)
     cache_path = os.path.join(
         cache_dir,
-        f'pseudo_labels_{args.model_type}_lbl{args.lbl_percent}_novel{args.novel_percent}_split{args.split_id}.pkl',
+        f'pseudo_labels_lbl{args.lbl_percent}_novel{args.novel_percent}_split{args.split_id}.pkl',
     )
 
-    use_cache = args.model_type != 'adapter_radio_full'
-    if use_cache and os.path.exists(cache_path):
+    if os.path.exists(cache_path):
         with open(cache_path, 'rb') as f:
             cached = pickle.load(f)
         index_to_pseudo_label = cached['index_to_pseudo_label']
@@ -103,14 +101,13 @@ def get_pseudo_labels(args, teacher_model, unlbl_loader, lbl_dataset):
                 for item in topk_samples:
                     index_to_pseudo_label[item[1]] = cls  # 样本索引 → 新类伪标签
 
-        if use_cache:
-            with open(cache_path, 'wb') as f:
-                pickle.dump(
-                    {'index_to_pseudo_label': index_to_pseudo_label,
-                     'correct': correct, 'total': total},
-                    f,
-                )
-            logging.info(f"[PseudoLabel] saved to cache: {cache_path}")
+        with open(cache_path, 'wb') as f:
+            pickle.dump(
+                {'index_to_pseudo_label': index_to_pseudo_label,
+                    'correct': correct, 'total': total},
+                f,
+            )
+        logging.info(f"[PseudoLabel] saved to cache: {cache_path}")
 
     pseudo_label_dataset = PseudoLabelDataset(
         original_dataset=unlbl_loader.dataset,
@@ -118,5 +115,3 @@ def get_pseudo_labels(args, teacher_model, unlbl_loader, lbl_dataset):
     )
     
     return pseudo_label_dataset, correct, total
-
-
