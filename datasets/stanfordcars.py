@@ -27,8 +27,8 @@ def get_stanfordcars(args):
         transforms.ToTensor(),
     ]
     transform_val = transforms.Compose(transform_val)
-    filepath = os.path.join("/home/lhz/data/stanford_cars", "split_zhou_StanfordCars.json")
-    image_dir = f"/home/lhz/data/stanford_cars"
+    filepath = os.path.join("/home/dell/ltl/Data/dataset/stanford_cars", "split_zhou_StanfordCars.json")
+    image_dir = f"/home/dell/ltl/Data/dataset/stanford_cars"
     tracker = defaultdict(list)
     lab2cname = dict()
     def _convert(items):

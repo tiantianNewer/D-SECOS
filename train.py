@@ -70,10 +70,13 @@ def main():
     args.ssl_indexes = f'{args.split_root}/{args.dataset}_{args.lbl_percent}_{args.novel_percent}_{args.split_id}.pkl'
     args.exp_name = f'{args.dataset}_lbl_{args.lbl_percent}_novel_{args.novel_percent}_{run_started}'
     args.img_size = 224
-    args.out = os.path.join(args.out, args.exp_name)
+
+    if args.resume:
+        args.out = os.path.dirname(os.path.abspath(args.resume))
+    else:
+        args.out = os.path.join(args.out, args.exp_name)
     os.makedirs(args.out, exist_ok=True)
 
-    best_acc = 0    
     best_acc_trans = 0
     best_acc_novel_trans = 0
     
@@ -177,11 +180,8 @@ def main():
     start_epoch = 0
 
     if args.resume:
-        assert os.path.isfile(
-            args.resume), "Error: no checkpoint directory found!"
-        args.out = os.path.dirname(args.resume)
         checkpoint = torch.load(args.resume)
-        best_acc = checkpoint['best_acc']
+        # Keep old checkpoints resumable; new checkpoints use best_acc_trans.
         best_acc_trans = checkpoint.get('best_acc_trans', 0)
         best_acc_novel_trans = checkpoint.get('best_acc_novel_trans', 0)
         start_epoch = checkpoint['epoch']
@@ -205,7 +205,7 @@ def main():
             num_workers=args.num_workers,
             drop_last=False,
         )
-    print(f"伪标签精度: {pl_correct / pl_total:.4f} ({pl_correct}/{pl_total})")
+    logging.info(f"伪标签精度: {pl_correct / pl_total:.4f} ({pl_correct}/{pl_total})")
 
     for epoch in range(start_epoch, args.epochs):
         #training
@@ -213,14 +213,8 @@ def main():
         # train(args, lbl_loader, unlbl_loader, model, optimizer, scheduler, epoch)
         #test
         test_acc_known_trans = test_known(args, test_loader_known_trans, model, epoch)
-        # novel_cluster_results_trans = test_cluster(args, test_loader_novel_trans, model, epoch, offset=args.no_known)
-        # all_cluster_results_trans = test_cluster(args, test_loader_all_trans, model, epoch)
-        # test_acc_trans = all_cluster_results_trans["acc"]
-        # test_acc_novel_trans = novel_cluster_results_trans["acc"]
-        novel_cluster_results_trans = test_known(args, test_loader_novel_trans, model, epoch)
-        all_cluster_results_trans = test_known(args, test_loader_all_trans, model, epoch)
-        test_acc_trans = all_cluster_results_trans
-        test_acc_novel_trans = novel_cluster_results_trans
+        test_acc_novel_trans = test_known(args, test_loader_novel_trans, model, epoch)
+        test_acc_trans = test_known(args, test_loader_all_trans, model, epoch)
 
         is_best_trans = test_acc_trans > best_acc_trans
         best_acc_trans = max(test_acc_trans, best_acc_trans)
@@ -239,10 +233,10 @@ def main():
         }
 
         save_checkpoint({
-            'epoch': epoch + 1,
+            'epoch': epoch + 1, # complete, so save the next epoch index for resume.
             'state_dict': trainable_state_dict,
             'acc': test_acc_trans,
-            'best_acc': best_acc_trans,
+            'best_acc_trans': best_acc_trans,
             'best_acc_novel_trans': best_acc_novel_trans,
             'optimizer': optimizer.state_dict(),
             'scheduler': scheduler.state_dict()
@@ -441,12 +435,10 @@ def train(args, lbl_loader, unlbl_loader, pseudo_label_dataloader, model, optimi
             p_bar.set_description(msg)
             p_bar.update()
             if batch_idx % 5 == 0:
-                with open(f'{args.out}/score_logger_base.txt', mode='a+') as f:
-                    f.write(msg + '\n')
+                logging.info(msg)
                     
     total_train_time = time.time() - train_start_time
-    with open(f'{args.out}/score_logger_base.txt', mode='a+') as f:
-        f.write(f"Total train time: {total_train_time:.3f}s\n")
+    logging.info(f"Total train time: {total_train_time:.3f}s")
     if not args.no_progress:
         p_bar.close()
 
@@ -489,8 +481,7 @@ def test_known(args, test_loader, model, epoch):
         if not args.no_progress:
             test_loader.close()
     total_test_time = time.time() - test_start_time
-    with open(f'{args.out}/score_logger_base.txt', mode='a+') as f:
-        f.write(f"Total test time: {total_test_time:.3f}s\n")
+    logging.info(f"Total test time: {total_test_time:.3f}s")
     return top1.avg
 
 
@@ -530,8 +521,7 @@ def test_cluster(args, test_loader, model, epoch, offset=0):
         if not args.no_progress:
             test_loader.close()
     total_test_time = time.time() - test_start_time
-    with open(f'{args.out}/score_logger_base.txt', mode='a+') as f:
-        f.write(f"Total test time: {total_test_time:.3f}s\n")
+    logging.info(f"Total test time: {total_test_time:.3f}s")
     predictions = np.array(predictions)
     gt_targets = np.array(gt_targets)
 

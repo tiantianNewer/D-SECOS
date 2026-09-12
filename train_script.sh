@@ -5,7 +5,8 @@ python train.py \
   --batch-size 32 \
   --seed 25 \
   --epochs 50 \
-  --lr 0.001 \
+  --resume /home/dell/ltl/OSSL-Classification/outputs/cifar100_adapter_openai_adapter_unmask_KLloss/checkpoint_base.pth.tar \
+  # --lr 0.001 \
   # --model-type adapter_radio \
   # --attnres-block-size 6 \
   # --no-adapter
