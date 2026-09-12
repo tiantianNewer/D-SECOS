@@ -34,15 +34,6 @@ def build_model(args, ema=False):
         logging.info("Building RADIO-based student + RADIO teacher (full)...")
         model = adapter_radio(args)
         teacher_model = teacher_radio(args)
-    elif model_type == 'adapter_open_clip':
-        model = adapter_open_clip(args)
-        teacher_model = adapter_open_clip(args)
-    elif model_type == 'lora':
-        model = lora(args)
-        teacher_model = adapter_open_clip(args)
-    elif model_type == 'coop':
-        model = coop(args)
-        teacher_model = adapter_open_clip(args)
     else:
         # Default: original architecture
         model = adapter_openai(args)
