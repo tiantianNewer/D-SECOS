@@ -15,7 +15,7 @@ def build_model(args, ema=False):
         args: Must contain `model_type`:
               - 'adapter_openai' (default): Original CLIP ViT-B/16 + AdaptFormer student
                                            + OpenCLIP ViT-H-14 teacher
-              - 'adapter_radio': RADIO + Projection MLP student + OpenCLIP ViT-H-14 teacher
+              - 'adapter_radio': RADIO + linear projection student + OpenCLIP ViT-H-14 teacher
         ema: If True, detach student model parameters (EMA mode).
 
     Returns:

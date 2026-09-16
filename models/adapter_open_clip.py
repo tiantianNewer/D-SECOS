@@ -1,7 +1,7 @@
-import math
 import logging
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import open_clip  # 关键：使用open_clip框架
 from datasets.utils import dataset_normalize_stats
 from datasets.cub import get_cub
@@ -11,6 +11,9 @@ import os
 os.environ["TRANSFORMERS_OFFLINE"] = "1"  # Hugging Face 离线模式
 os.environ["OPENCLIP_OFFLINE"] = "1"      # open_clip 自定义环境变量
 from models.pretrained import load_open_clip_to_device
+from models.utils import AdaptFormer
+
+__all__ = ["AdaptFormer", "adapter_open_clip", "CLIPAdapter"]
 
 CUSTOM_TEMPLATES = {
     "OxfordPets": "a photo of a {}, a type of pet.",
@@ -49,7 +52,7 @@ def adapter_open_clip(args):
     clip_model.eval()  # 初始设为评估模式，后续会解冻Adapter参数
     device = torch.device("cuda:0")
     clip_model = clip_model.to(device, dtype=torch.float32)  # 与原代码保持float精度
-    low_dim = 10
+    low_dim = getattr(args, "low_dim", 10)
     # 2. 构建带Adapter的模型
     model = CLIPAdapter(
         classnames=args.classname,
@@ -69,30 +72,6 @@ def adapter_open_clip(args):
     # 4. 预计算文本特征（与原逻辑一致）
     model.get_text_feature(args.dataset, args.classname)
     return model
-
-
-class AdaptFormer(nn.Module):
-    """核心Adapter模块：LayerNorm + 降维 + GELU + 升维 + 残差缩放"""
-    def __init__(self, in_dim, bottle_dim=10, dtype=torch.float32, device="cuda:0"):
-        super().__init__()
-        self.ln = nn.LayerNorm(in_dim, dtype=dtype, device=device)
-        self.down_proj = nn.Linear(in_dim, bottle_dim, dtype=dtype, device=device)
-        self.relu = nn.GELU()
-        self.up_proj = nn.Linear(bottle_dim, in_dim, dtype=dtype, device=device)
-        self.scale = nn.Parameter(torch.ones(1, dtype=dtype, device=device))  # 残差缩放因子
-
-        # 初始化：与原代码保持一致（保证训练稳定性）
-        nn.init.kaiming_normal_(self.down_proj.weight, a=math.sqrt(5))
-        nn.init.zeros_(self.up_proj.weight)
-        nn.init.zeros_(self.down_proj.bias)
-        nn.init.zeros_(self.up_proj.bias)
-
-    def forward(self, x):
-        x = self.ln(x)
-        x = self.down_proj(x)
-        x = self.relu(x)
-        x = self.up_proj(x)
-        return x * self.scale  # 残差连接（原逻辑：Adapter输出加在MLP之后）
 
 
 class AdapterResidualBlock(nn.Module):

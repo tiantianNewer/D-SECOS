@@ -17,7 +17,8 @@
   `adapter_open_clip(args)`. The teacher path is OpenCLIP only and uses its
   zero-shot branch for pseudo-label inference.
 - `adapter_radio` is a student-only option: it uses RADIO as the visual
-  backbone and a trainable projection into the CLIP text space.
+  backbone, AdaptFormer blocks, and a trainable linear projection into the
+  CLIP text space.
 - `models/radio_utils.py` remains because it supports the RADIO student.
 
 ## Active training objective

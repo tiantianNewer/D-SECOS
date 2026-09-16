@@ -2,7 +2,8 @@
 Student model with RADIO visual encoder and CLIP text encoder.
 
 Architecture:
-    RADIO (frozen) → Projection MLP (trainable) → CLIP text space → classification
+    RADIO (frozen backbone + AdaptFormer) → Linear projection
+    → CLIP text space → classification
 
 Replaces the CLIP ViT-B/16 + AdaptFormer architecture from adapter_openai.py.
 The CLIP text encoder is retained for computing class text prototypes.
@@ -16,10 +17,12 @@ from models.clip.simple_tokenizer import SimpleTokenizer as _Tokenizer
 from models.radio_utils import (
     load_radio,
     get_summary_dim,
-    ProjectionHead,
     RadioImageEncoder,
 )
 from models.pretrained import load_clip_text_encoder_to_cpu
+from models.utils import AdaptFormer
+
+__all__ = ["AdaptFormer", "adapter_radio", "CLIPRadioAdapter"]
 
 _tokenizer = _Tokenizer()
 
@@ -55,16 +58,14 @@ def adapter_radio(args):
             - classname: class names (list or dict)
             - dataset: dataset name
             - radio_version_student (optional): RADIO variant, default 'c-radio_v3-b'
-            - radio_proj_hidden (optional): hidden dim for projection MLP
 
     Returns:
         CLIPRadioAdapter instance on CUDA.
     """
     radio_version = getattr(args, "radio_version_student", "c-radio_v3-b")
-    proj_hidden = getattr(args, "radio_proj_hidden", 2048)
     classnames = args.classname
 
-    # 1. Load RADIO visual backbone (frozen)
+    # 1. Load RADIO visual backbone (base weights stay frozen)
     radio_model = load_radio(version=radio_version, device="cuda")
     radio_model.eval()
     summary_dim = get_summary_dim(radio_model)
@@ -76,24 +77,22 @@ def adapter_radio(args):
     text_dim = clip_model.text_projection.shape[0]  # typically 512
     logging.info(f"CLIP text dim={text_dim}")
 
-    # 3. Build projection head: RADIO summary → CLIP text space
-    projection = ProjectionHead(
-        in_dim=summary_dim,
-        out_dim=text_dim,
-        hidden_dim=proj_hidden,
-    )
+    # 3. Build the single linear projection: RADIO summary → CLIP text space
+    projection = nn.Linear(summary_dim, text_dim, bias=False)
 
-    # 4. Build full model
+    # 4. Build full model with AdaptFormer blocks
     model = CLIPRadioAdapter(
         classnames=classnames,
         radio_model=radio_model,
         clip_model=clip_model,
         projection=projection,
+        low_dim=getattr(args, "low_dim", 10),
+        use_adapter=True,
     )
 
-    # 5. Freeze all except projection
+    # 5. Freeze all except the linear projection and AdaptFormer parameters
     for name, param in model.named_parameters():
-        if "projection" in name:
+        if "projection" in name or ".adapter." in name:
             param.requires_grad_(True)
         else:
             param.requires_grad_(False)
@@ -105,19 +104,33 @@ def adapter_radio(args):
 
 class CLIPRadioAdapter(nn.Module):
     """
-    Student model: RADIO visual encoder + trainable projection + CLIP text encoder.
+    Student model: RADIO visual encoder + AdaptFormer + trainable linear
+    projection + CLIP text encoder.
 
     Analogous to CLIPAdapter in adapter_openai.py but uses RADIO instead of
     CLIP ViT-B/16 with AdaptFormer adapters.
     """
 
-    def __init__(self, classnames, radio_model, clip_model, projection):
+    def __init__(
+        self,
+        classnames,
+        radio_model,
+        clip_model,
+        projection,
+        low_dim=10,
+        use_adapter=True,
+    ):
         super().__init__()
         self.radio_model = radio_model
         self.clip_model = clip_model
         self.projection = projection
 
-        self.image_encoder = RadioImageEncoder(radio_model, projection)
+        self.image_encoder = RadioImageEncoder(
+            radio_model,
+            projection,
+            low_dim=low_dim,
+            use_adapter=use_adapter,
+        )
         self.logit_scale = clip_model.logit_scale
         self.dtype = clip_model.dtype
         self.original_text_features = None
@@ -250,5 +263,5 @@ if __name__ == "__main__":
     ground_truth = torch.cat(ground_truth, dim=0).cpu()
     pred_label = torch.cat(pred_label, dim=0).cpu()
     acc = (pred_label == ground_truth).float().mean()
-    print(f"\nRADIO Student Accuracy (CUB, projection only, no training): {acc:.4f} ({acc*100:.2f}%)")
-    print("Note: Low accuracy is expected — projection is randomly initialized and untrained.")
+    print(f"\nRADIO Student Accuracy (CUB, linear projection + AdaptFormer, no training): {acc:.4f} ({acc*100:.2f}%)")
+    print("Note: Low accuracy is expected — the linear projection is randomly initialized and untrained.")

@@ -20,6 +20,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from models.utils import AdaptFormer
+
 logger = logging.getLogger(__name__)
 
 # Known configurations for C-RADIOv3 variants used in OSSL-Classification
@@ -233,42 +235,28 @@ def get_summary_dim(radio_model: nn.Module) -> int:
     return radio_model.model.embed_dim
 
 
-class ProjectionHead(nn.Module):
-    """
-    MLP projection from RADIO summary space to CLIP text embedding space.
+class AdapterResidualBlock(nn.Module):
+    """Wrap a RADIO/timm block with a parallel AdaptFormer residual."""
 
-    Architecture: Linear(in_dim, hidden_dim) → GELU → Dropout → Linear(hidden_dim, out_dim)
-
-    This replaces the AdaptFormer + adapter_proj architecture from the original
-    CLIP-based models. It is more parameter-heavy (~4-8M vs ~300K) but works
-    with any frozen visual backbone without requiring access to internal blocks.
-    """
-
-    def __init__(
-        self,
-        in_dim: int,
-        out_dim: int,
-        hidden_dim: int = 2048,
-        dropout: float = 0.1,
-    ):
+    def __init__(self, block: nn.Module, low_dim: int, dtype=None, device=None):
         super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(in_dim, hidden_dim),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim, out_dim),
+        self.block = block
+        self.adapter = AdaptFormer(
+            in_dim=block.mlp.fc2.out_features,
+            bottle_dim=low_dim,
+            dtype=dtype,
+            device=device,
         )
-        self._init_weights()
-
-    def _init_weights(self):
-        for m in self.net:
-            if isinstance(m, nn.Linear):
-                nn.init.kaiming_normal_(m.weight, mode="fan_out", nonlinearity="relu")
-                if m.bias is not None:
-                    nn.init.zeros_(m.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)
+        # Match adapter_open_clip.py: adapter and MLP use the same pre-MLP state.
+        x = x + self.block.drop_path1(
+            self.block.ls1(self.block.attn(self.block.norm1(x)))
+        )
+        x = x + self.block.drop_path2(
+            self.block.ls2(self.block.mlp(self.block.norm2(x)))
+        ) + self.adapter(x)
+        return x
 
 
 class RadioImageEncoder(nn.Module):
@@ -278,18 +266,48 @@ class RadioImageEncoder(nn.Module):
     Handles:
     - Resolution adaptation (rounding to nearest valid resolution)
     - Extracting summary (global) features from RadioOutput
-    - Applying the trainable projection head
+    - Applying the trainable linear projection
     """
 
     def __init__(
         self,
         radio_model: nn.Module,
-        projection: ProjectionHead,
+        projection: nn.Linear,
+        low_dim: int = 10,
+        use_adapter: bool = False,
     ):
         super().__init__()
         self.radio_model = radio_model
         self.projection = projection
         self.patch_size = radio_model.patch_size
+        self.use_adapter = bool(use_adapter)
+        self._adapter_params = []
+
+        if self.use_adapter:
+            blocks = getattr(getattr(radio_model, "model", None), "blocks", None)
+            if blocks is None:
+                raise ValueError(
+                    "RADIO model has no `.model.blocks` — adapter wrapping unsupported"
+                )
+
+            ref = next(radio_model.parameters())
+            for index, block in enumerate(blocks):
+                blocks[index] = AdapterResidualBlock(
+                    block,
+                    low_dim=low_dim,
+                    dtype=ref.dtype,
+                    device=ref.device,
+                )
+            self._adapter_params = [
+                parameter
+                for name, parameter in radio_model.named_parameters()
+                if ".adapter." in name
+            ]
+
+    @property
+    def adapter_trainable(self) -> bool:
+        """Whether the wrapped RADIO adapters currently require gradients."""
+        return any(parameter.requires_grad for parameter in self._adapter_params)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -306,10 +324,14 @@ class RadioImageEncoder(nn.Module):
         if (h, w) != (nearest_h, nearest_w):
             x = F.interpolate(x, size=(nearest_h, nearest_w), mode="bilinear", align_corners=False)
 
-        with torch.no_grad():
+        if self.adapter_trainable:
             output = self.radio_model(x)
-            # output is RadioOutput(summary, features)
-            summary = output.summary  # [B, summary_dim]
+        else:
+            with torch.no_grad():
+                output = self.radio_model(x)
+
+        # output is RadioOutput(summary, features)
+        summary = output.summary  # [B, summary_dim]
 
         # Project to CLIP text space
         projected = self.projection(summary)

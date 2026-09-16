@@ -2,7 +2,6 @@ import torch.nn as nn
 import torch
 from models.clip import clip
 from models.clip.simple_tokenizer import SimpleTokenizer as _Tokenizer
-import math
 from torchvision.datasets import CIFAR100, CIFAR10
 from torch.utils.data import DataLoader
 from torchvision import transforms
@@ -13,6 +12,7 @@ from datasets.stanfordcars import get_stanfordcars
 from datasets.utils import dataset_normalize_stats
 import logging
 from models.pretrained import load_clip_to_cpu
+from models.utils import AdaptFormer
 # source /etc/profile.d/clash.sh
 # proxy_on
 
@@ -58,29 +58,6 @@ def adapter_openai(args):
     model.get_text_feature(args.dataset, classnames)
     # print(model.original_text_features)
     return model
-
-
-class AdaptFormer(nn.Module):
-    def __init__(self, in_dim, bottle_dim=10, dtype=None):
-        super().__init__()
-        self.ln = nn.LayerNorm(in_dim, dtype=dtype)
-        self.down_proj = nn.Linear(in_dim, bottle_dim, dtype=dtype)
-        self.relu = nn.GELU()
-        self.up_proj = nn.Linear(bottle_dim, in_dim, dtype=dtype)
-        self.scale = nn.Parameter(torch.ones(1, dtype=dtype))
-
-        nn.init.kaiming_normal_(self.down_proj.weight, a=math.sqrt(5))
-        nn.init.zeros_(self.up_proj.weight)
-        nn.init.zeros_(self.down_proj.bias)
-        nn.init.zeros_(self.up_proj.bias)
-
-    def forward(self, x):
-        x = self.ln(x)
-        x = self.down_proj(x)
-        x = self.relu(x)
-        x = self.up_proj(x)
-        x = x * self.scale
-        return x
 
 
 class AdapterResidualBlock(nn.Module):
