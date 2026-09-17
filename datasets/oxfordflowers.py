@@ -28,12 +28,12 @@ def get_flowers(args):
         transforms.ToTensor(),
     ]
     transform_val = transforms.Compose(transform_val)
-    
+
     tracker = defaultdict(list)
-    label_file = loadmat("/home/lhz/data/oxford_flowers/imagelabels.mat")["labels"][0]
+    label_file = loadmat(os.path.join(args.data_root, "imagelabels.mat"))["labels"][0]
     for i, label in enumerate(label_file):
         imname = f"image_{str(i + 1).zfill(5)}.jpg"
-        impath = os.path.join("/home/lhz/data/oxford_flowers/jpg", imname)
+        impath = os.path.join(args.data_root, "jpg", imname)
         label = int(label)
         tracker[label].append(impath)
         
@@ -147,5 +147,3 @@ class GenericTEST(Dataset):
         if self.transform:
             img = self.transform(img)
         return img, self.targets[index]
-    
-    

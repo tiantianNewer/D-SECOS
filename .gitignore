@@ -23,3 +23,4 @@ datasets/cifar100
 datasets/cub
 datasets/imagenet100
 datasets/stanfordcars
+datasets/oxfordflowers

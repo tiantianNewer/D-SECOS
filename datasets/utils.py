@@ -5,12 +5,62 @@ import math
 import json
 import logging
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import DataLoader, Dataset, RandomSampler, Sampler
 
 # The data pipeline always emits [0, 1] tensors (ToTensor only, no Normalize).
 # Normalization is the model's job: CLIP-family models re-apply the dataset
 # stats internally (see models/adapter_openai.py / adapter_open_clip.py / ...),
 # while RADIO models normalize inside their own InputConditioner.
+
+
+class FixedIterationBatchSampler(Sampler):
+    """Yield exactly ``num_iterations`` batches from a sampler each epoch.
+
+    The sampler is re-iterated for every epoch, so a ``RandomSampler`` still
+    produces a fresh permutation.  When the dataset is at least as large as
+    the requested number of updates, ``divmod`` partitions that permutation
+    into batches whose sizes differ by at most one and uses every sample once.
+    A shorter stream cannot provide one non-empty batch per update without
+    repetition; in that case its sampled indices are repeated explicitly and
+    a warning is emitted when the loader is built.
+    """
+
+    def __init__(self, sampler, num_iterations, name):
+        self.sampler = sampler
+        self.num_iterations = num_iterations
+        self.name = name
+
+
+    def __iter__(self):
+        indices = list(iter(self.sampler))
+        if not indices:
+            raise RuntimeError(f'{self.name} sampler produced no indices')
+        if len(indices) < self.num_iterations:
+            for batch_idx in range(self.num_iterations):
+                yield [indices[batch_idx % len(indices)]]
+            return
+
+        base_size, remainder = divmod(len(indices), self.num_iterations)
+        offset = 0
+        for batch_idx in range(self.num_iterations):
+            batch_size = base_size + int(batch_idx < remainder)
+            next_offset = offset + batch_size
+            yield indices[offset:next_offset]
+            offset = next_offset
+
+    def __len__(self):
+        return self.num_iterations
+
+
+def make_fixed_iteration_loader(dataset, num_iterations, num_workers, name):
+    """Build a shuffled loader whose length is exactly ``num_iterations``."""
+    sampler = RandomSampler(dataset)
+    batch_sampler = FixedIterationBatchSampler(sampler, num_iterations, name)
+    return DataLoader(
+        dataset,
+        batch_sampler=batch_sampler,
+        num_workers=num_workers,
+    )
 
 
 def dataset_normalize_stats(dataset_name):

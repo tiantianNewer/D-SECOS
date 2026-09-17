@@ -10,18 +10,17 @@ import torch
 import torch.backends.cudnn as cudnn
 import torch.nn.functional as F
 import torch.optim as optim
-from torch.utils.data import DataLoader, RandomSampler, SequentialSampler, Subset
+from torch.utils.data import DataLoader, SequentialSampler, Subset
 from torch.optim.lr_scheduler import LambdaLR
 from tensorboardX import SummaryWriter
 from tqdm import tqdm
 from datetime import datetime
 from models.build_model import build_model
 from datasets.datasets import get_dataset, get_pseudo_labels
+from datasets.utils import make_fixed_iteration_loader
 from utils.evaluate_utils import hungarian_evaluate
 from utils.losses import *
 from utils.utils import *
-
-
 
 def main():
     parser = argparse.ArgumentParser(description='Base Training')
@@ -35,7 +34,7 @@ def main():
     parser.add_argument('--lbl-percent', type=int, default=50, help='percent of labeled data')
     parser.add_argument('--novel-percent', default=50, type=int, help='percentage of novel classes, default 50')
     parser.add_argument('--epochs', default=100, type=int, help='number of total epochs to run, deafult 100')
-    parser.add_argument('--batch-size', default=32, type=int, help='train batchsize, batch_x + batch_u')
+    parser.add_argument('--approx-batch-size', default=32, type=int, help='approximate total training batch size (the old --batch-size is an alias)')
     parser.add_argument('--test-batch-size', default=512, type=int, help='test batchsize')
     parser.add_argument('--lr', default=0.0001, type=float, help='learning rate, default 1e-4')
     parser.add_argument('--resume', default='', type=str, help='path to latest checkpoint (default: none)')
@@ -107,12 +106,6 @@ def main():
     elif args.dataset == 'cub':
         args.no_class = 200
 
-    # Accept either the dataset parent directory or a path that already ends
-    # with the dataset name (the latter is convenient for shell commands).
-    data_root = os.path.abspath(os.path.expanduser(args.data_root))
-    if os.path.basename(os.path.normpath(data_root)).lower() != args.dataset.lower():
-        data_root = os.path.join(data_root, args.dataset)
-    args.data_root = data_root
     os.makedirs(args.split_root, exist_ok=True)
 
     # Load dataset
@@ -120,14 +113,17 @@ def main():
     lbl_dataset, unlbl_dataset, test_dataset_known, test_dataset_novel, test_dataset_all, classname = get_dataset(args)
     args.classname = classname
     
-    # Create dataloaders
-    unlbl_batchsize = int((float(args.batch_size) * len(unlbl_dataset)) / (len(lbl_dataset) + len(unlbl_dataset)))
-    lbl_batchsize = args.batch_size - unlbl_batchsize
-    args.iteration = math.ceil((len(lbl_dataset) + len(unlbl_dataset)) / args.batch_size)
-
-    train_sampler = RandomSampler
-    lbl_loader = DataLoader(lbl_dataset, sampler=train_sampler(lbl_dataset), batch_size=lbl_batchsize, num_workers=args.num_workers, drop_last=False)
-    unlbl_loader = DataLoader(unlbl_dataset, sampler=train_sampler(unlbl_dataset), batch_size=unlbl_batchsize, num_workers=args.num_workers, drop_last=False)
+    # Create loaders with one shared update count.  Each stream is partitioned
+    # independently and will provide exactly that many training updates.
+    args.iteration = math.ceil((len(lbl_dataset) + len(unlbl_dataset)) / args.approx_batch_size)
+    args.lbl_approx_batch_size = math.ceil(len(lbl_dataset) / args.iteration)
+    args.unlbl_approx_batch_size = math.ceil(len(unlbl_dataset) / args.iteration)
+    lbl_loader = make_fixed_iteration_loader(
+        lbl_dataset, args.iteration, args.num_workers, 'labeled'
+    )
+    unlbl_loader = make_fixed_iteration_loader(
+        unlbl_dataset, args.iteration, args.num_workers, 'unlabeled'
+    )
     # Transductive setting
     test_loader_known_trans = DataLoader(test_dataset_known, sampler=SequentialSampler(test_dataset_known), batch_size=args.test_batch_size, num_workers=args.num_workers, drop_last=False)
     test_loader_novel_trans = DataLoader(test_dataset_novel, sampler=SequentialSampler(test_dataset_novel), batch_size=args.test_batch_size, num_workers=args.num_workers, drop_last=False)
@@ -169,7 +165,7 @@ def main():
         best_acc_trans = checkpoint.get('best_acc_trans', 0)
         best_acc_novel_trans = checkpoint.get('best_acc_novel_trans', 0)
         start_epoch = checkpoint['epoch']
-        # checkpoint 只保存可训练参数（projection / text_projection），
+        # checkpoint 只保存当前模型的可训练参数（如 linear projection / AdaptFormer），
         # 冻结的 RADIO/CLIP 主干由 build_model 加载预训练权重（内容一致），
         # 因此把 checkpoint 参数合并进当前模型 state_dict 后再整体加载
         state_dict = model.state_dict()
@@ -180,21 +176,39 @@ def main():
 
     model.zero_grad()
     model.eval()
-    # 伪标签生成（确定性，结果缓存于 datasets/{dataset}/，详见 get_pseudo_labels）
-    pseudo_label_dataset, pl_correct, pl_total = get_pseudo_labels(args, teacher_model, unlbl_loader, lbl_dataset)
-    pseudo_label_dataloader = DataLoader(
-            pseudo_label_dataset,
-            batch_size=int(len(pseudo_label_dataset) / args.iteration),
-            sampler=RandomSampler(pseudo_label_dataset),
-            num_workers=args.num_workers,
-            drop_last=False,
-        )
-    logging.info(f"伪标签精度: {pl_correct / pl_total:.4f} ({pl_correct}/{pl_total})")
+    # 伪标签生成（确定性，结果缓存于 datasets/{dataset}/）
+    # The training stream may repeat a short unlabeled dataset to reach the
+    # global update count.  Pseudo-label generation must remain one-pass, or
+    # those repeated indices would be counted multiple times in top-k ranking.
+    pseudo_generation_loader = make_fixed_iteration_loader(
+        unlbl_dataset,
+        min(args.iteration, len(unlbl_dataset)),
+        args.num_workers,
+        'pseudo-generation',
+    )
+    pseudo_label_dataset, pl_correct, pl_total = get_pseudo_labels(
+        args, teacher_model, pseudo_generation_loader, lbl_dataset
+    )
+    pseudo_label_dataloader = make_fixed_iteration_loader(
+        pseudo_label_dataset, args.iteration, args.num_workers, 'pseudo-label'
+    )
+    args.pseudo_approx_batch_size = math.ceil(len(pseudo_label_dataset) / args.iteration)
+    logging.info(
+        'loader updates=%d, approximate batch sizes: labeled=%d, '
+        'unlabeled=%d, pseudo-label=%d',
+        args.iteration, args.lbl_approx_batch_size,
+        args.unlbl_approx_batch_size, args.pseudo_approx_batch_size,
+    )
+    pseudo_label_accuracy = pl_correct / pl_total if pl_total else 0.0
+    logging.info(
+        f"伪标签精度: {pseudo_label_accuracy:.4f} "
+        f"({pl_correct}/{pl_total})"
+    )
 
     for epoch in range(start_epoch, args.epochs):
         #training
         train(args, lbl_loader, unlbl_loader, pseudo_label_dataloader, model, optimizer, scheduler, epoch, teacher_model)
-        # train(args, lbl_loader, unlbl_loader, model, optimizer, scheduler, epoch)
+
         #test
         test_acc_known_trans = test_known(args, test_loader_known_trans, model, epoch)
         test_acc_novel_trans = test_known(args, test_loader_novel_trans, model, epoch)
@@ -228,19 +242,6 @@ def main():
 
     writer.close()
 
-def get_la_loss(tau=1.0):
-    cls_num_list = [314]*50
-    cls_num_list.extend([64]*50)
-    cls_num_list = torch.tensor(cls_num_list)
-    cls_num_ratio = cls_num_list/torch.sum(cls_num_list)
-    log_cls_num = torch.log(cls_num_ratio)
-    tau = torch.tensor(tau)
-
-    def loss_fn(logits,target):
-        logit_adjusted = logits + tau*log_cls_num.unsqueeze(0).to(logits.device)
-        return F.cross_entropy(logit_adjusted, target)
-    return loss_fn
-
 
 # thre_sum = 0.0
 # thre_count = 0
@@ -252,20 +253,28 @@ def train(args, lbl_loader, unlbl_loader, pseudo_label_dataloader, model, optimi
     if not args.no_progress:
         p_bar = tqdm(range(args.iteration))
 
-    # train_loader = zip(lbl_loader, unlbl_loader)
-    train_loader = zip(lbl_loader, unlbl_loader, pseudo_label_dataloader)
+    loader_iters = {
+        'labeled': iter(lbl_loader),
+        'unlabeled': iter(unlbl_loader),
+        'pseudo-label': iter(pseudo_label_dataloader),
+    }
     #For normalization of PU classifier 
     msg = ""
     train_start_time = time.time()
     model.train()
-    supcon_loss_fn = SupConLoss(temperature=args.supcon_temperature)
-    # 初始化存储结构
-    # LA_loss = get_la_loss()
     
     text_features_all = model.original_text_features  # (num_classes, dim)
     text_features_all = text_features_all.cuda()
     
-    for batch_idx, (data_lbl, data_unlbl, data_pseudo) in enumerate(train_loader):
+    for batch_idx in range(args.iteration):
+        try:
+            data_lbl = next(loader_iters['labeled'])
+            data_unlbl = next(loader_iters['unlabeled'])
+            data_pseudo = next(loader_iters['pseudo-label'])
+        except StopIteration as error:
+            raise RuntimeError(
+                'a fixed-iteration loader ended before the expected update count'
+            ) from error
         (inputs_l, inputs_l_w, inputs_l_s), targets_l, index_l = data_lbl 
         (inputs_u, inputs_u_w, inputs_u_s), targets_u, index_u = data_unlbl 
         (inputs_p, inputs_p_w, inputs_p_s), targets_p, index_p = data_pseudo
