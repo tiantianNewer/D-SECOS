@@ -5,14 +5,12 @@ import sys
 import random
 import time
 import math
-import numpy as np
 import torch
 import torch.backends.cudnn as cudnn
 import torch.nn.functional as F
 import torch.optim as optim
 from torch.utils.data import DataLoader, SequentialSampler, Subset
 from torch.optim.lr_scheduler import LambdaLR
-from tensorboardX import SummaryWriter
 from tqdm import tqdm
 from datetime import datetime
 from models.build_model import build_model
@@ -95,8 +93,6 @@ def main():
             logging.StreamHandler(sys.stdout)             # 输出到控制台
         ]
     )
-    
-    writer = SummaryWriter(logdir=args.out)
     
     args.n_gpu = torch.cuda.device_count()
     args.dtype = torch.float32
@@ -221,7 +217,7 @@ def main():
         #training
         train(
             args, lbl_loader, unlbl_loader, pseudo_label_dataloader,
-            model, optimizer, scheduler, epoch, teacher_model, writer=writer,
+            model, optimizer, scheduler, epoch, teacher_model,
         )
 
         #test
@@ -251,35 +247,6 @@ def main():
             tag='base',
         )
 
-    writer.close()
-
-
-# thre_sum = 0.0
-# thre_count = 0
-def _flatten_gradient_values(parameters, gradient_values):
-    """Return a detached float gradient vector, filling unused parameters with zero."""
-
-    vectors = []
-    for parameter, gradient in zip(parameters, gradient_values):
-        if gradient is None:
-            gradient = torch.zeros_like(parameter)
-        vectors.append(gradient.detach().float().reshape(-1))
-    if not vectors:
-        return None
-    return torch.cat(vectors)
-
-
-def _safe_gradient_cosine(first, second):
-    if first is None or second is None:
-        return 0.0
-    first_norm = first.norm()
-    second_norm = second.norm()
-    denominator = first_norm * second_norm
-    if denominator.item() == 0.0:
-        return 0.0
-    return float(torch.dot(first, second).div(denominator).item())
-
-
 def train(
     args,
     lbl_loader,
@@ -290,7 +257,6 @@ def train(
     scheduler,
     epoch,
     teacher_model,
-    writer=None,
 ):
     losses = AverageMeter()
 
@@ -307,26 +273,7 @@ def train(
     train_start_time = time.time()
     model.train()
     text_features_all = model.original_text_features
-    trainable_parameters = [
-        parameter for parameter in model.parameters() if parameter.requires_grad
-    ]
-    previous_grad_vector = None
-    legacy_mask_total = 0
-    legacy_loss_values = []
-    legacy_loss_active_values = []
-    legacy_loss_weighted_sum = 0.0
-    supplemental_loss_values = []
-    supplemental_margin_values = []
-    supplemental_pool_counts = []
-    supplemental_rejected_counts = []
-    total_loss_values = []
-    total_grad_norm_values = []
-    legacy_grad_norm_values = []
-    legacy_grad_norm_ratio_values = []
-    legacy_total_grad_cosine_values = []
-    batch_grad_cosine_values = []
-    batch_grad_norm_ratio_values = []
-    
+
     for batch_idx in range(args.iteration):
         try:
             data_lbl = next(loader_iters['labeled'])
@@ -373,7 +320,7 @@ def train(
                 mask,
                 legacy_mask,
                 supplemental_mask,
-                evidence_margin,
+                _,
             ) = select_student_weighted_pseudo_labels(
                 conf,
                 intra_candidate_labels,
@@ -427,104 +374,17 @@ def train(
         # 损失更新（原逻辑不变）
         legacy_count = int(legacy_mask.sum().item())
         supplemental_count = int(supplemental_mask.sum().item())
-        legacy_loss_value = float(legacy_loss.detach().item())
         total_loss_value = float(loss.detach().item())
-        legacy_mask_total += legacy_count
-        legacy_loss_values.append(legacy_loss_value)
-        supplemental_loss_values.append(float(supplemental_loss.detach().item()))
-        supplemental_pool_rows = (~legacy_mask) & evidence_margin.ge(0.0)
-        supplemental_pool_counts.append(int(supplemental_pool_rows.sum().item()))
-        supplemental_rejected_counts.append(
-            int((supplemental_pool_rows & ~supplemental_mask).sum().item())
-        )
-        if supplemental_pool_rows.any():
-            supplemental_margin_values.extend(
-                evidence_margin[supplemental_pool_rows].detach().cpu().tolist()
-            )
-        if legacy_mask.any():
-            legacy_loss_active_values.append(legacy_loss_value)
-        legacy_loss_weighted_sum += legacy_loss_value * legacy_count
-        total_loss_values.append(total_loss_value)
         losses.update(
             total_loss_value,
             batch_l + batch_p + legacy_count + supplemental_count,
         )
         optimizer.zero_grad(set_to_none=True)
-        legacy_gradients = None
-        if legacy_mask.any():
-            legacy_gradients = torch.autograd.grad(
-                legacy_loss,
-                trainable_parameters,
-                retain_graph=True,
-                allow_unused=True,
-            )
         loss.backward()
-        total_grad_vector = _flatten_gradient_values(
-            trainable_parameters,
-            [parameter.grad for parameter in trainable_parameters],
-        )
-        total_grad_norm = (
-            float(total_grad_vector.norm().item())
-            if total_grad_vector is not None else 0.0
-        )
-        legacy_grad_vector = _flatten_gradient_values(
-            trainable_parameters, legacy_gradients
-        ) if legacy_gradients is not None else None
-        legacy_grad_norm = (
-            float(legacy_grad_vector.norm().item())
-            if legacy_grad_vector is not None else 0.0
-        )
-        legacy_grad_norm_ratio = (
-            legacy_grad_norm / total_grad_norm if total_grad_norm > 0.0 else 0.0
-        )
-        legacy_total_grad_cosine = _safe_gradient_cosine(
-            legacy_grad_vector, total_grad_vector
-        )
-        batch_grad_cosine = (
-            _safe_gradient_cosine(total_grad_vector, previous_grad_vector)
-            if previous_grad_vector is not None else 0.0
-        )
-        previous_grad_norm = (
-            float(previous_grad_vector.norm().item())
-            if previous_grad_vector is not None else 0.0
-        )
-        batch_grad_norm_ratio = (
-            total_grad_norm / previous_grad_norm
-            if previous_grad_norm > 0.0 else 0.0
-        )
-        if total_grad_vector is not None:
-            previous_grad_vector = total_grad_vector
-
-        total_grad_norm_values.append(total_grad_norm)
-        if legacy_gradients is not None:
-            legacy_grad_norm_values.append(legacy_grad_norm)
-            legacy_grad_norm_ratio_values.append(legacy_grad_norm_ratio)
-            if legacy_grad_norm > 0.0 and total_grad_norm > 0.0:
-                legacy_total_grad_cosine_values.append(legacy_total_grad_cosine)
-        if batch_idx > 0:
-            batch_grad_cosine_values.append(batch_grad_cosine)
-            if batch_grad_norm_ratio > 0.0:
-                batch_grad_norm_ratio_values.append(batch_grad_norm_ratio)
-
-        global_step = epoch * args.iteration + batch_idx
-        logging.info(
-            '[LegacyMask][iter] epoch=%d '
-            'legacy_loss=%.6f total_loss=%.6f',
-            epoch + 1,
-            legacy_loss_value,
-            total_loss_value,
-        )
-        if writer is not None:
-            writer.add_scalar(
-                'train/supplemental_loss', float(supplemental_loss.detach().item()),
-                global_step,
-            )
-            writer.add_scalar('train/legacy_loss', legacy_loss_value, global_step)
-            writer.add_scalar('train/total_loss', total_loss_value, global_step)
         optimizer.step()
         scheduler.step()
         # ema.update(model)
-        
+
         if batch_idx == 0 and epoch == 0:
             updated_param = []
             for name, param in model.named_parameters():
@@ -532,7 +392,7 @@ def train(
                     if torch.any(param.grad != 0):
                         updated_param.append(name)
             logging.info(f"updated params: {updated_param}")
-
+        
         if not args.no_progress:
             msg = "train epoch: {epoch}/{epochs:4}. itr: {batch:4}/{iter:4}. loss: {loss:.4f}".format(
                 epoch=epoch + 1,
@@ -548,134 +408,6 @@ def train(
                     
     total_train_time = time.time() - train_start_time
     logging.info(f"Total train time: {total_train_time:.3f}s")
-    legacy_loss_mean = float(np.mean(legacy_loss_values)) if legacy_loss_values else 0.0
-    legacy_loss_active_mean = (
-        float(np.mean(legacy_loss_active_values))
-        if legacy_loss_active_values else 0.0
-    )
-    legacy_loss_sample_weighted_mean = (
-        legacy_loss_weighted_sum / legacy_mask_total
-        if legacy_mask_total else 0.0
-    )
-    supplemental_loss_mean = (
-        float(np.mean(supplemental_loss_values))
-        if supplemental_loss_values else 0.0
-    )
-    supplemental_margin_mean = (
-        float(np.mean(supplemental_margin_values))
-        if supplemental_margin_values else 0.0
-    )
-    supplemental_pool_mean = (
-        float(np.mean(supplemental_pool_counts))
-        if supplemental_pool_counts else 0.0
-    )
-    supplemental_rejected_mean = (
-        float(np.mean(supplemental_rejected_counts))
-        if supplemental_rejected_counts else 0.0
-    )
-    total_loss_mean = float(np.mean(total_loss_values)) if total_loss_values else 0.0
-    total_grad_norm_mean = (
-        float(np.mean(total_grad_norm_values)) if total_grad_norm_values else 0.0
-    )
-    total_grad_norm_std = (
-        float(np.std(total_grad_norm_values)) if total_grad_norm_values else 0.0
-    )
-    logging.info(
-        '[LegacyMask][epoch] epoch=%d legacy_loss_mean=%.6f '
-        'legacy_loss_active_mean=%.6f '
-        'legacy_loss_sample_weighted_mean=%.6f total_loss_mean=%.6f '
-        'total_grad_norm_mean=%.6e total_grad_norm_std=%.6e '
-        'legacy_grad_norm_mean=%.6e legacy_grad_norm_ratio_mean=%.4f '
-        'legacy_total_grad_cosine_mean=%.4f batch_grad_cosine_prev_mean=%.4f '
-        'batch_grad_norm_ratio_prev_mean=%.4f',
-        epoch + 1,
-        legacy_loss_mean,
-        legacy_loss_active_mean,
-        legacy_loss_sample_weighted_mean,
-        total_loss_mean,
-        total_grad_norm_mean,
-        total_grad_norm_std,
-        float(np.mean(legacy_grad_norm_values)) if legacy_grad_norm_values else 0.0,
-        float(np.mean(legacy_grad_norm_ratio_values))
-        if legacy_grad_norm_ratio_values else 0.0,
-        float(np.mean(legacy_total_grad_cosine_values))
-        if legacy_total_grad_cosine_values else 0.0,
-        float(np.mean(batch_grad_cosine_values))
-        if batch_grad_cosine_values else 0.0,
-        float(np.mean(batch_grad_norm_ratio_values))
-        if batch_grad_norm_ratio_values else 0.0,
-    )
-    logging.info(
-        '[SupplementalMask][epoch] epoch=%d supplemental_loss_mean=%.6f '
-        'supplemental_pool_mean=%.3f supplemental_rejected_mean=%.3f '
-        'supplemental_margin_mean=%.6f margin_threshold=%.6f',
-        epoch + 1,
-        supplemental_loss_mean,
-        supplemental_pool_mean,
-        supplemental_rejected_mean,
-        supplemental_margin_mean,
-        args.supplemental_margin,
-    )
-    if writer is not None:
-        writer.add_scalar('train_epoch/supplemental_loss_mean', supplemental_loss_mean, epoch)
-        writer.add_scalar('train_epoch/supplemental_pool_mean', supplemental_pool_mean, epoch)
-        writer.add_scalar(
-            'train_epoch/supplemental_rejected_mean',
-            supplemental_rejected_mean,
-            epoch,
-        )
-        writer.add_scalar(
-            'train_epoch/supplemental_margin_mean', supplemental_margin_mean, epoch
-        )
-        writer.add_scalar(
-            'train_epoch/supplemental_margin_threshold',
-            args.supplemental_margin,
-            epoch,
-        )
-        writer.add_scalar('train_epoch/legacy_loss_mean', legacy_loss_mean, epoch)
-        writer.add_scalar(
-            'train_epoch/legacy_loss_active_mean',
-            legacy_loss_active_mean,
-            epoch,
-        )
-        writer.add_scalar(
-            'train_epoch/legacy_loss_sample_weighted_mean',
-            legacy_loss_sample_weighted_mean,
-            epoch,
-        )
-        writer.add_scalar('train_epoch/total_loss_mean', total_loss_mean, epoch)
-        writer.add_scalar('train_epoch/total_grad_norm_mean', total_grad_norm_mean, epoch)
-        writer.add_scalar('train_epoch/total_grad_norm_std', total_grad_norm_std, epoch)
-        writer.add_scalar(
-            'train_epoch/legacy_grad_norm_mean',
-            float(np.mean(legacy_grad_norm_values))
-            if legacy_grad_norm_values else 0.0,
-            epoch,
-        )
-        writer.add_scalar(
-            'train_epoch/legacy_grad_norm_ratio_mean',
-            float(np.mean(legacy_grad_norm_ratio_values))
-            if legacy_grad_norm_ratio_values else 0.0,
-            epoch,
-        )
-        writer.add_scalar(
-            'train_epoch/legacy_total_grad_cosine_mean',
-            float(np.mean(legacy_total_grad_cosine_values))
-            if legacy_total_grad_cosine_values else 0.0,
-            epoch,
-        )
-        writer.add_scalar(
-            'train_epoch/batch_grad_cosine_prev_mean',
-            float(np.mean(batch_grad_cosine_values))
-            if batch_grad_cosine_values else 0.0,
-            epoch,
-        )
-        writer.add_scalar(
-            'train_epoch/batch_grad_norm_ratio_prev_mean',
-            float(np.mean(batch_grad_norm_ratio_values))
-            if batch_grad_norm_ratio_values else 0.0,
-            epoch,
-        )
     if not args.no_progress:
         p_bar.close()
 
