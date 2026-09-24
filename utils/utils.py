@@ -140,16 +140,6 @@ def accuracy(output, target, topk=(1,)):
     return res
 
 
-def save_checkpoint(state, is_best, save_path, tag='base'):
-    filename=f'checkpoint_{tag}.pth.tar'
-    filepath = os.path.join(save_path, filename)
-    torch.save(state, filepath)
-    if is_best:
-        shutil.copyfile(filepath, os.path.join(save_path, f'model_best_{tag}.pth.tar'))
-# load checkpoint
-# ckpt = torch.load(path, map_location="cpu")
-# model.load_state_dict(ckpt['state_dict'], strict=False)
-
 def set_seed(args):
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -287,21 +277,133 @@ def merge_candidate_labels(
     inter_candidates: list[list[int]]
 ) -> list[list[int]]:
     """
-    合并两个候选伪标签集合，按样本逐一求并集
+    合并两个候选伪标签集合，按样本逐一求交集
 
     Args:
         intra_candidates (List[List[int]]): 每个样本的 intra 伪标签集合
         inter_candidates (List[List[int]]): 每个样本的 inter 伪标签集合
 
     Returns:
-        List[List[int]]: 每个样本最终伪标签集合（intra ∪ inter）
+        List[List[int]]: 每个样本最终伪标签集合（intra ∩ inter）
     """
     merged = []
     for intra, inter in zip(intra_candidates, inter_candidates):
-        union = list(set(intra) & set(inter))
-        # union.sort()  # 可选：排序方便可视化或一致性
-        merged.append(union)
+        intersection = sorted(set(intra) & set(inter))
+        merged.append(intersection)
     return merged
+
+
+def select_student_weighted_pseudo_labels(
+    conf: torch.Tensor,
+    intra_candidates: list[list[int]],
+    inter_candidates: list[list[int]],
+    student_geometry: torch.Tensor,
+    epoch: int,
+    total_epochs: int,
+    *,
+    temperature: float = 0.07,
+    novel_only: bool = False,
+    no_known: int = 0,
+    min_margin: float = 0.005,
+):
+    """Select legacy or supplemental labels from the shared candidate set.
+
+    A singleton ``intra ∩ inter`` is kept as the legacy pseudo-label route.
+    An intersection with at least two labels becomes a supplemental pool and
+    is resolved with teacher probability and student geometry evidence.  An
+    empty intersection is discarded; labels supported by only one generator
+    are not introduced into the pool.
+    """
+    if conf.ndim != 2 or student_geometry.shape != conf.shape:
+        raise ValueError("conf and student_geometry must both have shape [B, C]")
+    if len(intra_candidates) != conf.shape[0] or len(inter_candidates) != conf.shape[0]:
+        raise ValueError("candidate lists must match the batch size")
+    if temperature <= 0:
+        raise ValueError("temperature must be positive")
+    if total_epochs <= 0:
+        raise ValueError("total_epochs must be positive")
+    if min_margin < 0:
+        raise ValueError("min_margin must be non-negative")
+
+    batch_size, num_classes = conf.shape
+    legacy_mask = torch.zeros(batch_size, dtype=torch.bool, device=conf.device)
+    supplemental_mask = torch.zeros_like(legacy_mask)
+    pseudo_targets = torch.full(
+        (batch_size,), -1, dtype=torch.long, device=conf.device
+    )
+    # -1 means that no supplemental pool was available.  Non-negative values
+    # are the fused top-1/top-2 margins for supplemental candidate pools.
+    evidence_margin = torch.full(
+        (batch_size,), -1.0, dtype=torch.float32, device=conf.device
+    )
+
+    def _valid_labels(labels):
+        return {
+            int(label)
+            for label in labels
+            if 0 <= int(label) < num_classes
+        }
+
+    student_weight = min(max(float(epoch) / max(total_epochs - 1, 1), 0.0), 1.0)
+
+    for row, (intra, inter) in enumerate(zip(intra_candidates, inter_candidates)):
+        intra_set = _valid_labels(intra)
+        inter_set = _valid_labels(inter)
+        intersection = sorted(intra_set & inter_set)
+        if len(intersection) == 1:
+            original_valid = True
+            candidates = intersection
+        elif len(intersection) >= 2:
+            original_valid = False
+            candidates = intersection
+        else:
+            # No label has support from both candidate generators.
+            continue
+
+        if novel_only:
+            candidates = [label for label in candidates if label >= no_known]
+        if not candidates:
+            continue
+
+        if original_valid:
+            legacy_mask[row] = True
+            pseudo_targets[row] = candidates[0]
+            continue
+
+        # Supplemental rows must retain at least two candidates so that the
+        # requested top-1/top-2 ambiguity test remains meaningful after the
+        # novel-class filter.
+        if len(candidates) < 2:
+            continue
+
+        candidate_index = torch.tensor(
+            candidates, dtype=torch.long, device=conf.device
+        )
+        teacher_scores = conf[row, candidate_index].float()
+        teacher_mass = teacher_scores / teacher_scores.sum().clamp_min(1e-12)
+        student_scores = student_geometry[row, candidate_index].float() / temperature
+        student_mass = F.softmax(student_scores, dim=0)
+        evidence = (
+            (1.0 - student_weight) * teacher_mass
+            + student_weight * student_mass
+        )
+        top_scores = torch.topk(evidence, k=2, largest=True).values
+        margin = top_scores[0] - top_scores[1]
+        evidence_margin[row] = margin
+        if margin.item() <= min_margin:
+            continue
+
+        pseudo_targets[row] = candidate_index[evidence.argmax()]
+        supplemental_mask[row] = True
+
+    valid_mask = legacy_mask | supplemental_mask
+    return (
+        pseudo_targets,
+        valid_mask,
+        legacy_mask,
+        supplemental_mask,
+        evidence_margin,
+    )
 
 
 def convert_to_one_hot(candidate_labels: list[list[int]], num_classes: int) -> torch.Tensor:

@@ -33,8 +33,6 @@ class FixedIterationBatchSampler(Sampler):
 
     def __iter__(self):
         indices = list(iter(self.sampler))
-        if not indices:
-            raise RuntimeError(f'{self.name} sampler produced no indices')
         if len(indices) < self.num_iterations:
             for batch_idx in range(self.num_iterations):
                 yield [indices[batch_idx % len(indices)]]

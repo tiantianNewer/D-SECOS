@@ -6,8 +6,9 @@ random_splits/
 events.out*
 *.txt.gz
 .DS_Store
+
 # 对修改代码进行测试
-unit_test
+unit_test/*
 
 # 论文内容
 paper
@@ -24,3 +25,6 @@ datasets/cub
 datasets/imagenet100
 datasets/stanfordcars
 datasets/oxfordflowers
+
+# 其他
+rerun_loop.sh
