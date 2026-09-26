@@ -8,7 +8,6 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
-from torch.utils.data.sampler import RandomSampler
 from .utils import PseudoLabelDataset
 from .cifar import get_cifar10, get_cifar100
 from .svhn import get_svhn
@@ -20,7 +19,9 @@ from .stanfordcars import get_stanfordcars
 from .cub import get_cub
 
 
-_EXPLICIT_PSEUDO_CACHE_SCHEMA_VERSION = 2
+# The cache path is independent of the teacher accuracy/top-k result.  Both
+# values are only needed while generating a cache miss.
+_PSEUDO_CACHE_SCHEMA_VERSION = 5
 
 
 def _sha256_file(path):
@@ -129,7 +130,7 @@ def _classname_signature(classnames):
     return hashlib.sha256(serialized.encode('utf-8')).hexdigest()
 
 
-def _explicit_cache_metadata(args, teacher_model, unlbl_loader, lbl_dataset, effective_topk):
+def _pseudo_cache_metadata(args, teacher_model, unlbl_loader, lbl_dataset):
     unlabeled_dataset = unlbl_loader.dataset
     return {
         'dataset': str(args.dataset),
@@ -139,10 +140,11 @@ def _explicit_cache_metadata(args, teacher_model, unlbl_loader, lbl_dataset, eff
         'no_class': int(args.no_class),
         'no_known': int(args.no_known),
         'temperature': float(args.temperature),
-        'effective_topk': int(effective_topk),
         'labeled_size': len(lbl_dataset),
         'unlabeled_size': len(unlabeled_dataset),
         'split_signature': _sha256_file(getattr(args, 'ssl_indexes', None)),
+        'labeled_index_signature': _dataset_index_signature(lbl_dataset),
+        'labeled_manifest_signature': _dataset_manifest_signature(lbl_dataset),
         'unlabeled_index_signature': _dataset_index_signature(
             unlabeled_dataset
         ),
@@ -151,11 +153,11 @@ def _explicit_cache_metadata(args, teacher_model, unlbl_loader, lbl_dataset, eff
         ),
         'classname_signature': _classname_signature(args.classname),
         'teacher_identity': _teacher_identity(teacher_model),
-        'selection': 'teacher_origin_per_novel_class_confidence_topk',
+        'selection': 'teacher_labeled_accuracy_scaled_per_novel_class_confidence_topk',
     }
 
 
-def _load_explicit_pseudo_cache(cache_path, expected_metadata):
+def _load_pseudo_cache(cache_path, expected_metadata):
     with open(cache_path, 'rb') as file_handle:
         cached = pickle.load(file_handle)
 
@@ -168,12 +170,12 @@ def _load_explicit_pseudo_cache(cache_path, expected_metadata):
     }
     if not isinstance(cached, dict) or set(cached) != expected_keys:
         raise ValueError(
-            f'Explicit pseudo-label cache has an invalid payload: {cache_path}'
+            f'Pseudo-label cache has an invalid payload: {cache_path}'
         )
-    if cached['schema_version'] != _EXPLICIT_PSEUDO_CACHE_SCHEMA_VERSION:
+    if cached['schema_version'] != _PSEUDO_CACHE_SCHEMA_VERSION:
         raise ValueError(
-            'Explicit pseudo-label cache schema mismatch: '
-            f"expected {_EXPLICIT_PSEUDO_CACHE_SCHEMA_VERSION}, "
+            'Pseudo-label cache schema mismatch: '
+            f"expected {_PSEUDO_CACHE_SCHEMA_VERSION}, "
             f"found {cached['schema_version']} in {cache_path}"
         )
     if cached['metadata'] != expected_metadata:
@@ -183,7 +185,7 @@ def _load_explicit_pseudo_cache(cache_path, expected_metadata):
             if cached['metadata'].get(key) != expected_metadata.get(key)
         ) if isinstance(cached['metadata'], dict) else ['metadata']
         raise ValueError(
-            'Explicit pseudo-label cache metadata mismatch '
+            'Pseudo-label cache metadata mismatch '
             f"for fields {differing_fields}: {cache_path}"
         )
 
@@ -211,17 +213,28 @@ def _load_explicit_pseudo_cache(cache_path, expected_metadata):
     ):
         raise ValueError(f'Invalid pseudo-label entries in cache: {cache_path}')
 
-    class_counts = {}
-    for label in index_to_pseudo_label.values():
-        label = int(label)
-        class_counts[label] = class_counts.get(label, 0) + 1
-    effective_topk = expected_metadata['effective_topk']
-    if any(count > effective_topk for count in class_counts.values()):
-        raise ValueError(
-            f'Pseudo-label cache exceeds effective top-k: {cache_path}'
-        )
-
     return index_to_pseudo_label, int(correct), int(total)
+
+
+def _teacher_labeled_accuracy(args, teacher_model, lbl_dataset):
+    # This pass is a dataset statistic, so every labeled sample must be seen
+    # exactly once.  ``train.py``'s lbl_loader is a fixed-iteration training
+    # loader whose sampler can repeat samples when the stream is short.
+    labeled_loader = DataLoader(
+        lbl_dataset,
+        batch_size=args.approx_batch_size,
+        num_workers=args.num_workers,
+        shuffle=False,
+    )
+    correct = 0
+    total = 0
+    with torch.no_grad():
+        for views, targets, _ in labeled_loader:
+            logits = teacher_model(views[0].cuda(), True)
+            correct += (logits.argmax(dim=1) == targets.to(logits.device)).sum().item()
+            total += targets.numel()
+    return correct, total
+
 
 def get_dataset(args):
     if args.dataset == 'cifar10':
@@ -249,67 +262,52 @@ def get_pseudo_labels(args, teacher_model, unlbl_loader, lbl_dataset):
     为新类生成伪标签（教师零样本推理 + topk 置信度筛选），并缓存到
     datasets/{args.dataset}/ 下，避免重复生成（第一次训练时新建文件夹）。
 
-    确定性说明：伪标签只依赖 (a) 教师冻结权重，(b) 无标签数据划分
-    （split pkl，由 dataset/lbl_percent/novel_percent/split_id 决定），
-    (c) origin view（Resize+CenterCrop，无随机）。所有样本的预测收集后
-    按置信度排序取 topk，与 DataLoader 遍历顺序无关，因此与随机种子
-    无关，可以安全缓存。
+    有确定性 origin view 时，选样依赖冻结教师、标注/无标签划分与
+    两个数据集的 origin view。所有预测收集后按置信度排序取 topk，
+    与 DataLoader 遍历顺序无关。缓存记录伪标签和统计信息，以及数据/教师身份。
 
-    教师始终使用冻结的 OpenCLIP zero-shot 模型，因此在数据划分、提示词
-    和温度不变时伪标签可以安全缓存。删除缓存 pkl 文件可强制重新生成。
+    教师始终使用冻结的 OpenCLIP zero-shot 模型。缓存命中时只校验
+    数据/教师身份 metadata 并读取缓存；缓存未命中时才在标注集上测
+    top-1，并用该准确率确定每个预测新类保留的样本数。
 
     Returns:
-        (pseudo_label_dataloader, correct, total)
+        (pseudo_label_dataset, correct, total)
         correct/total 用于打印伪标签精度
     """
-    pseudo_topk = getattr(args, 'pseudo_topk', None)
-    if pseudo_topk is not None:
-        if isinstance(pseudo_topk, bool) or not isinstance(pseudo_topk, numbers.Integral):
-            raise TypeError('pseudo_topk must be None or a positive integer')
-        if pseudo_topk <= 0:
-            raise ValueError('pseudo_topk must be a positive integer')
-
-    effective_topk = (
-        int(len(lbl_dataset) / args.no_known)
-        if pseudo_topk is None
-        else int(pseudo_topk)
-    )
     cache_dir = os.path.join(os.path.dirname(__file__), args.dataset)
     os.makedirs(cache_dir, exist_ok=True)
-    if pseudo_topk is None:
-        cache_name = (
-            f'pseudo_labels_lbl{args.lbl_percent}_novel{args.novel_percent}_'
-            f'split{args.split_id}.pkl'
-        )
-        explicit_metadata = None
-    else:
-        cache_name = (
-            f'pseudo_labels_schema{_EXPLICIT_PSEUDO_CACHE_SCHEMA_VERSION}_'
-            f'topk{effective_topk}_lbl{args.lbl_percent}_novel{args.novel_percent}_'
-            f'split{args.split_id}.pkl'
-        )
-        explicit_metadata = _explicit_cache_metadata(
-            args,
-            teacher_model,
-            unlbl_loader,
-            lbl_dataset,
-            effective_topk,
-        )
+    cache_name = (
+        f'pseudo_labels_auto_schema{_PSEUDO_CACHE_SCHEMA_VERSION}_'
+        f'lbl{args.lbl_percent}_novel{args.novel_percent}_'
+        f'split{args.split_id}.pkl'
+    )
     cache_path = os.path.join(cache_dir, cache_name)
+    metadata = _pseudo_cache_metadata(
+        args, teacher_model, unlbl_loader, lbl_dataset,
+    )
 
+    cache_loaded = False
     if os.path.exists(cache_path):
-        if pseudo_topk is None:
-            with open(cache_path, 'rb') as f:
-                cached = pickle.load(f)
-            index_to_pseudo_label = cached['index_to_pseudo_label']
-            correct, total = cached['correct'], cached['total']
-        else:
-            index_to_pseudo_label, correct, total = _load_explicit_pseudo_cache(
-                cache_path,
-                explicit_metadata,
-            )
-        logging.info(f"[PseudoLabel] loaded from cache: {cache_path}")
-    else:
+        index_to_pseudo_label, correct, total = _load_pseudo_cache(cache_path, metadata)
+        cache_loaded = True
+        logging.info(
+            '[PseudoLabel] loaded from cache: %s (correct=%d, total=%d)',
+            cache_path, correct, total,
+        )
+
+    if not cache_loaded:
+        labeled_correct, labeled_total = _teacher_labeled_accuracy(
+            args, teacher_model, lbl_dataset
+        )
+        teacher_accuracy = (
+            labeled_correct / labeled_total if labeled_total else 0.0
+        )
+        effective_topk = int(len(lbl_dataset) / args.no_known * teacher_accuracy)
+        logging.info(
+            '[PseudoLabel] teacher labeled accuracy: %.4f (%d/%d), effective_topk=%d',
+            teacher_accuracy, labeled_correct, labeled_total, effective_topk,
+        )
+
         # 遍历无标签集，收集教师零样本预测
         all_predictions = {cls: [] for cls in range(args.no_class)}
         for batch_idx, data_unlbl in enumerate(unlbl_loader):
@@ -328,7 +326,7 @@ def get_pseudo_labels(args, teacher_model, unlbl_loader, lbl_dataset):
                 for idx, pl, mc, tl, c in zip(index_u, pseudo_label, max_conf, true_labels, conf):
                     all_predictions[pl].append((-mc, idx, tl, c))
 
-        # 每个新类取与已知类相同数量的最高置信度样本
+        # 每个新类取按标注集 teacher 准确率调整后的最高置信度样本
         correct = 0
         total = 0
         index_to_pseudo_label = {}
@@ -342,20 +340,13 @@ def get_pseudo_labels(args, teacher_model, unlbl_loader, lbl_dataset):
                     index_to_pseudo_label[item[1]] = cls  # 样本索引 → 新类伪标签
 
         with open(cache_path, 'wb') as f:
-            if pseudo_topk is None:
-                payload = {
-                    'index_to_pseudo_label': index_to_pseudo_label,
-                    'correct': correct,
-                    'total': total,
-                }
-            else:
-                payload = {
-                    'schema_version': _EXPLICIT_PSEUDO_CACHE_SCHEMA_VERSION,
-                    'metadata': explicit_metadata,
-                    'index_to_pseudo_label': index_to_pseudo_label,
-                    'correct': correct,
-                    'total': total,
-                }
+            payload = {
+                'schema_version': _PSEUDO_CACHE_SCHEMA_VERSION,
+                'metadata': metadata,
+                'index_to_pseudo_label': index_to_pseudo_label,
+                'correct': correct,
+                'total': total,
+            }
             pickle.dump(payload, f)
         logging.info(f"[PseudoLabel] saved to cache: {cache_path}")
 
@@ -363,7 +354,6 @@ def get_pseudo_labels(args, teacher_model, unlbl_loader, lbl_dataset):
         original_dataset=unlbl_loader.dataset,
         index_to_pseudo_label=index_to_pseudo_label,
     )
-    pseudo_label_dataset.effective_topk = effective_topk
     pseudo_label_dataset.cache_path = cache_path
     
     return pseudo_label_dataset, correct, total

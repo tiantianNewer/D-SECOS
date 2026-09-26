@@ -48,15 +48,11 @@ def main():
     parser.add_argument('--temperature', default=0.07, type=float, help='temperature for clip zero-shot')
     parser.add_argument('--low-dim', default=10, type=int, help='low dimension for adapter')
     parser.add_argument(
-        '--pseudo-topk', type=int, default=None,
-        help='explicit per-novel-class pseudo-label top-k; unset preserves legacy behavior',
-    )
-    parser.add_argument(
         '--supplemental-margin', type=float, default=0.005,
         help='minimum fused top1-top2 evidence gap for supplemental pseudo-labels',
     )
     # RADIO model options
-    parser.add_argument('--model-type', default='adapter_openai', type=str,
+    parser.add_argument('--model-type', default='adapter_radio', type=str,
                         choices=['adapter_openai', 'adapter_radio'],
                         help='model architecture type')
     # radio-version-student: c-radio_v3-b
@@ -305,6 +301,7 @@ def train(
         batch_l = index_l.shape[0]
         batch_u = index_u.shape[0]
         batch_p = index_p.shape[0]
+
         with torch.no_grad():
             conf = teacher_model(inputs_u, True)
             conf = F.softmax(conf / args.temperature, dim=1)
@@ -350,12 +347,11 @@ def train(
         p_ce_loss = F.cross_entropy(logits_p_w, targets_p)
         l_ce_loss_s = F.cross_entropy(logits_l_s, targets_l)
         p_ce_loss_s = F.cross_entropy(logits_p_s, targets_p)
-        
         loss = l_ce_loss + p_ce_loss + l_ce_loss_s + p_ce_loss_s
-        # loss = l_ce_loss + l_ce_loss_s
+
         legacy_loss = loss.new_zeros(())
-        
         supplemental_loss = loss.new_zeros(())
+
         if legacy_mask.any():
             u_ce_loss = F.cross_entropy(logits_u_w[legacy_mask], pseudo_targets[legacy_mask])
             u_ce_loss_s = F.cross_entropy(logits_u_s[legacy_mask], pseudo_targets[legacy_mask])
@@ -448,48 +444,48 @@ def test_known(args, test_loader, model, epoch):
     logging.info(f"Total test time: {total_test_time:.3f}s")
     return top1.avg
 
+# # 因为是已知分类文本，所以acc比hungarian匹配准确
+# def test_cluster(args, test_loader, model, epoch, offset=0):
+#     data_time = AverageMeter()
+#     end = time.time()
+#     gt_targets = []
+#     predictions = []
+#     # ema_model = ema.apply()
+#     model.eval()
+#     if not args.no_progress:
+#         test_loader = tqdm(test_loader)
+#     msg = ""
+#     test_start_time = time.time()
+#     with torch.no_grad():
+#         for batch_idx, (inputs, targets) in enumerate(test_loader):
+#             data_time.update(time.time() - end)
+#             inputs = inputs.cuda()
+#             targets = targets.cuda()
+#             outputs = model(inputs)
+#             # outputs = ema_model(inputs)
+#             _, max_idx = torch.max(outputs, dim=1)
+#             predictions.extend(max_idx.cpu().numpy().tolist())
+#             gt_targets.extend(targets.cpu().numpy().tolist())
+#             end = time.time()
+#             if not args.no_progress:
+#                 msg = "test cluster epoch: {epoch}/{epochs:4}. itr: {batch:4}/{iter:4}.".format(
+#                     epoch=epoch + 1,
+#                     epochs=args.epochs,
+#                     batch=batch_idx + 1,
+#                     iter=len(test_loader),
+#                 )
+#                 test_loader.set_description(msg)
+#         if not args.no_progress:
+#             test_loader.close()
+#     total_test_time = time.time() - test_start_time
+#     logging.info(f"Total test time: {total_test_time:.3f}s")
+#     predictions = np.array(predictions)
+#     gt_targets = np.array(gt_targets)
 
-def test_cluster(args, test_loader, model, epoch, offset=0):
-    data_time = AverageMeter()
-    end = time.time()
-    gt_targets = []
-    predictions = []
-    # ema_model = ema.apply()
-    model.eval()
-    if not args.no_progress:
-        test_loader = tqdm(test_loader)
-    msg = ""
-    test_start_time = time.time()
-    with torch.no_grad():
-        for batch_idx, (inputs, targets) in enumerate(test_loader):
-            data_time.update(time.time() - end)
-            inputs = inputs.cuda()
-            targets = targets.cuda()
-            outputs = model(inputs)
-            # outputs = ema_model(inputs)
-            _, max_idx = torch.max(outputs, dim=1)
-            predictions.extend(max_idx.cpu().numpy().tolist())
-            gt_targets.extend(targets.cpu().numpy().tolist())
-            end = time.time()
-            if not args.no_progress:
-                msg = "test cluster epoch: {epoch}/{epochs:4}. itr: {batch:4}/{iter:4}.".format(
-                    epoch=epoch + 1,
-                    epochs=args.epochs,
-                    batch=batch_idx + 1,
-                    iter=len(test_loader),
-                )
-                test_loader.set_description(msg)
-        if not args.no_progress:
-            test_loader.close()
-    total_test_time = time.time() - test_start_time
-    logging.info(f"Total test time: {total_test_time:.3f}s")
-    predictions = np.array(predictions)
-    gt_targets = np.array(gt_targets)
-
-    predictions = torch.from_numpy(predictions)
-    gt_targets = torch.from_numpy(gt_targets)
-    eval_output = hungarian_evaluate(predictions, gt_targets, offset)
-    return eval_output
+#     predictions = torch.from_numpy(predictions)
+#     gt_targets = torch.from_numpy(gt_targets)
+#     eval_output = hungarian_evaluate(predictions, gt_targets, offset)
+#     return eval_output
 
 
 if __name__ == '__main__':

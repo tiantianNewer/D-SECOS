@@ -2,7 +2,7 @@ import os
 import torch
 
 
-CHECKPOINT_SCHEMA_VERSION = 3
+CHECKPOINT_SCHEMA_VERSION = 4
 
 _CHECKPOINT_KEYS = frozenset({
     'schema_version',
@@ -31,7 +31,6 @@ def _training_runtime_config(args):
         'temperature': args.temperature,
         'low_dim': args.low_dim,
         'seed': args.seed,
-        'pseudo_topk': getattr(args, 'pseudo_topk', None),
         'supplemental_margin': getattr(args, 'supplemental_margin', 0.005),
     }
 

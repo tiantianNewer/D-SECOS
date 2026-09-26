@@ -5,8 +5,6 @@
 - This directory is a nested Git repository. Run Git commands from
   `/home/dell/ltl/OSSL-Classification` or use `git -C` with that path.
 - The current baseline is commit `fdf7a70` (`删除unmask KL loss其它相关代码，只保留损失函数`).
-  The worktree may contain user changes; preserve unrelated changes and do not
-  create commits unless explicitly requested.
 - Treat source, logs, checkpoints, and the active configuration as the source
   of truth. Historical notes and output-directory names do not establish the
   current model or experiment semantics.
@@ -19,7 +17,6 @@
 - `adapter_radio` is a student-only option: it uses RADIO as the visual
   backbone, AdaptFormer blocks, and a trainable linear projection into the
   CLIP text space.
-- `models/radio_utils.py` remains because it supports the RADIO student.
 
 ## Active training objective
 
