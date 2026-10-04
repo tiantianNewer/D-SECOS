@@ -19,8 +19,6 @@ from .stanfordcars import get_stanfordcars
 from .cub import get_cub
 
 
-# The cache path is independent of the teacher accuracy/top-k result.  Both
-# values are only needed while generating a cache miss.
 _PSEUDO_CACHE_SCHEMA_VERSION = 5
 
 
@@ -302,7 +300,9 @@ def get_pseudo_labels(args, teacher_model, unlbl_loader, lbl_dataset):
         teacher_accuracy = (
             labeled_correct / labeled_total if labeled_total else 0.0
         )
+        # teacher_accuracy = -1
         effective_topk = int(len(lbl_dataset) / args.no_known * teacher_accuracy)
+        # effective_topk = int(len(lbl_dataset) / args.no_known)
         logging.info(
             '[PseudoLabel] teacher labeled accuracy: %.4f (%d/%d), effective_topk=%d',
             teacher_accuracy, labeled_correct, labeled_total, effective_topk,

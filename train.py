@@ -23,6 +23,8 @@ from utils.checkpoint import (
 )
 from utils.losses import *
 from utils.utils import *
+
+
 def main():
     parser = argparse.ArgumentParser(description='Base Training')
     parser.add_argument('--data-root', default=f'/home/dell/ltl/Data/dataset', help='directory to store data')
@@ -41,32 +43,20 @@ def main():
     parser.add_argument('--resume', default='', type=str, help='path to latest checkpoint (default: none)')
     parser.add_argument('--seed', type=int, default=-1, help="random seed (-1: don't use random seed)")
     parser.add_argument('--split-id', default='44007', type=str, help='random data split number')
-    # parser.add_argument('--ssl-indexes', default='random_splits/cifar100_50_50_split_70058.pkl', type=str, help='path to random data split')
     parser.add_argument('--warmup', default=0, type=int, help='warmup epoch')
     parser.add_argument('--weight-decay', default=1e-5, type=float, help='weight decay')
     parser.add_argument('--no-progress', action='store_true', help="don't use progress bar")
     parser.add_argument('--temperature', default=0.07, type=float, help='temperature for clip zero-shot')
     parser.add_argument('--low-dim', default=10, type=int, help='low dimension for adapter')
-    parser.add_argument(
-        '--supplemental-margin', type=float, default=0.005,
-        help='minimum fused top1-top2 evidence gap for supplemental pseudo-labels',
-    )
+    parser.add_argument('--supplemental-margin', type=float, default=0.005, help='minimum fused top1-top2 evidence gap for supplemental pseudo-labels. must >= 0')
     # RADIO model options
-    parser.add_argument('--model-type', default='adapter_radio', type=str,
-                        choices=['adapter_openai', 'adapter_radio'],
-                        help='model architecture type')
+    parser.add_argument('--model-type', default='adapter_radio', type=str, choices=['adapter_openai', 'adapter_radio'], help='model architecture type')
     # radio-version-student: c-radio_v3-b
-    parser.add_argument('--supcon-temperature', default=0.07, type=float,
-                        help='temperature for supervised contrastive loss')
-    # parser.add_argument('--mixup-alpha', default=0.2, type=float)
+    parser.add_argument('--supcon-temperature', default=0.07, type=float, help='temperature for supervised contrastive loss')
     # parser.add_argument('--consistency-weight', type=float, default=1.0, help='Weight for consistency regularization loss')
     args = parser.parse_args()
-    if args.supplemental_margin < 0:
-        parser.error('--supplemental-margin must be non-negative')
+
     run_started = datetime.today().strftime('%y-%m-%d_%H%M%S')
-    if args.split_id == "":
-        split_id = f'{random.randint(1, 100000)}'
-        args.split_id = split_id
         
     args.ssl_indexes = f'{args.split_root}/{args.dataset}_{args.lbl_percent}_{args.novel_percent}_{args.split_id}.pkl'
     args.exp_name = f'{args.dataset}_lbl_{args.lbl_percent}_novel_{args.novel_percent}_{run_started}'
@@ -180,6 +170,7 @@ def main():
 
     model.zero_grad()
     model.eval()
+
     # 伪标签生成（确定性，结果缓存于 datasets/{dataset}/）
     # The training stream may repeat a short unlabeled dataset to reach the
     # global update count.  Pseudo-label generation must remain one-pass, or
@@ -299,7 +290,7 @@ def train(
         targets_p = targets_p.cuda()
 
         batch_l = index_l.shape[0]
-        batch_u = index_u.shape[0]
+        # batch_u = index_u.shape[0]
         batch_p = index_p.shape[0]
 
         with torch.no_grad():
@@ -326,8 +317,8 @@ def train(
                 epoch,
                 args.epochs,
                 temperature=args.temperature,
-                novel_only=args.dataset in ["cifar10", "cifar100", "imagenet100"],
-                no_known=args.no_known,
+                # novel_only=args.dataset in ["cifar10", "cifar100", "imagenet100"],
+                # no_known=args.no_known,
                 min_margin=args.supplemental_margin,
             )
         if not bool(mask.any()):
@@ -355,16 +346,13 @@ def train(
         if legacy_mask.any():
             u_ce_loss = F.cross_entropy(logits_u_w[legacy_mask], pseudo_targets[legacy_mask])
             u_ce_loss_s = F.cross_entropy(logits_u_s[legacy_mask], pseudo_targets[legacy_mask])
-            legacy_loss = u_ce_loss + u_ce_loss_s
+            legacy_loss =  u_ce_loss + u_ce_loss_s
             loss += legacy_loss
 
         if supplemental_mask.any():
-            supplemental_loss = F.cross_entropy(
-                logits_u_s[supplemental_mask],
-                pseudo_targets[supplemental_mask],
-                reduction='sum',
-            )
-            supplemental_loss = supplemental_loss / batch_u
+            # supplemental_loss = F.cross_entropy(logits_u_w[supplemental_mask], pseudo_targets[supplemental_mask])
+            supplemental_loss_s = F.cross_entropy(logits_u_s[supplemental_mask], pseudo_targets[supplemental_mask])
+            supplemental_loss = supplemental_loss_s
             loss += supplemental_loss
 
         # 损失更新（原逻辑不变）

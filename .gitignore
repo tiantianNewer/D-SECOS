@@ -7,9 +7,6 @@ events.out*
 *.txt.gz
 .DS_Store
 
-# 对修改代码进行测试
-unit_test/*
-
 # 论文内容
 paper
 radio_paper
