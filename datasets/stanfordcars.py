@@ -27,13 +27,12 @@ def get_stanfordcars(args):
         transforms.ToTensor(),
     ]
     transform_val = transforms.Compose(transform_val)
-    filepath = os.path.join("/home/dell/ltl/Data/dataset/stanford_cars", "split_zhou_StanfordCars.json")
-    image_dir = f"/home/dell/ltl/Data/dataset/stanford_cars"
+    filepath = os.path.join(args.data_root, "split_zhou_StanfordCars.json")
     tracker = defaultdict(list)
     lab2cname = dict()
     def _convert(items):
         for impath, label, classname in items:
-            impath = os.path.join(image_dir, impath)
+            impath = os.path.join(args.data_root, impath)
             label = int(label)
             tracker[label].append(impath)
             if label not in lab2cname.keys():

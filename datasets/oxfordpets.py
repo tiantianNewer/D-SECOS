@@ -28,8 +28,8 @@ def get_oxfordpets(args):
         transforms.ToTensor(),
     ]
     transform_val = transforms.Compose(transform_val)
-    filepath = os.path.join("/home/lhz/data/oxford_pets", "split_zhou_OxfordPets.json")
-    image_dir = f"/home/lhz/data/oxford_pets/images"
+    filepath = os.path.join(args.data_root, "split_zhou_OxfordPets.json")
+    image_dir = os.path.join(args.data_root, "images")
     tracker = defaultdict(list)
     lab2cname = dict()
     def _convert(items):

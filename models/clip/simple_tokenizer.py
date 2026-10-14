@@ -9,7 +9,22 @@ import regex as re
 
 @lru_cache()
 def default_bpe():
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "bpe_simple_vocab_16e6.txt.gz")
+    local_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "bpe_simple_vocab_16e6.txt.gz",
+    )
+    if os.path.isfile(local_path):
+        return local_path
+
+    try:
+        import open_clip
+    except ImportError:
+        return local_path
+
+    return os.path.join(
+        os.path.dirname(os.path.abspath(open_clip.__file__)),
+        "bpe_simple_vocab_16e6.txt.gz",
+    )
 
 
 @lru_cache()

@@ -27,7 +27,7 @@ from utils.utils import *
 
 def main():
     parser = argparse.ArgumentParser(description='Base Training')
-    parser.add_argument('--data-root', default=f'/home/dell/ltl/Data/dataset', help='directory to store data')
+    parser.add_argument('--data-root', default=f'~/ltl/Data/dataset', help='directory to store data')
     parser.add_argument('--split-root', default=f'random_splits', help='directory to store datasets')
     parser.add_argument('--out', default=f'outputs', help='directory to output the result')
     parser.add_argument('--num-workers', type=int, default=4, help='number of workers')
@@ -124,7 +124,8 @@ def main():
     test_loader_novel_trans = DataLoader(test_dataset_novel, sampler=SequentialSampler(test_dataset_novel), batch_size=args.test_batch_size, num_workers=args.num_workers, drop_last=False)
     test_loader_all_trans = DataLoader(test_dataset_all, sampler=SequentialSampler(test_dataset_all), batch_size=args.test_batch_size, num_workers=args.num_workers, drop_last=False)
     torch.cuda.set_device(0)
-    logging.info(f"using device: {torch.cuda.current_device()}")
+    logging.info(f"using device: {torch.cuda.current_device()} "
+                 f"(physical GPU: {os.environ.get('CUDA_VISIBLE_DEVICES', 'not set')})")
     # [args.rho_start, args.rho_end] = [float(item) for item in args.rho.split(',')]
     model, teacher_model = build_model(args)
     teacher_model.eval()
@@ -340,20 +341,15 @@ def train(
         p_ce_loss_s = F.cross_entropy(logits_p_s, targets_p)
         loss = l_ce_loss + p_ce_loss + l_ce_loss_s + p_ce_loss_s
 
-        legacy_loss = loss.new_zeros(())
-        supplemental_loss = loss.new_zeros(())
-
         if legacy_mask.any():
             u_ce_loss = F.cross_entropy(logits_u_w[legacy_mask], pseudo_targets[legacy_mask])
             u_ce_loss_s = F.cross_entropy(logits_u_s[legacy_mask], pseudo_targets[legacy_mask])
-            legacy_loss =  u_ce_loss + u_ce_loss_s
-            loss += legacy_loss
+            loss = loss + u_ce_loss + u_ce_loss_s
 
         if supplemental_mask.any():
             # supplemental_loss = F.cross_entropy(logits_u_w[supplemental_mask], pseudo_targets[supplemental_mask])
             supplemental_loss_s = F.cross_entropy(logits_u_s[supplemental_mask], pseudo_targets[supplemental_mask])
-            supplemental_loss = supplemental_loss_s
-            loss += supplemental_loss
+            loss = loss + supplemental_loss_s
 
         # 损失更新（原逻辑不变）
         legacy_count = int(legacy_mask.sum().item())
