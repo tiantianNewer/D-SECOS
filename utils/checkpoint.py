@@ -31,6 +31,7 @@ def _training_runtime_config(args):
         'temperature': args.temperature,
         'low_dim': args.low_dim,
         'seed': args.seed,
+        'supplemental_margin': getattr(args, 'supplemental_margin', 0.005),
     }
 
 

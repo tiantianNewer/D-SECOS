@@ -213,6 +213,7 @@ def select_student_weighted_pseudo_labels(
     temperature: float = 0.07,
     # novel_only: bool = False,
     # no_known: int = 0,
+    min_margin: float = 0.005,
 ):
     """Select legacy or supplemental labels from the shared candidate set.
 
@@ -231,6 +232,10 @@ def select_student_weighted_pseudo_labels(
     pseudo_targets = torch.full(
         (batch_size,), -1, dtype=torch.long, device=conf.device
     )
+
+    # -1 means that no supplemental pool was available. 
+    # the fused top-1 minus top-2 evidence margin before threshold gating.
+    evidence_margin = torch.full((batch_size,), -1.0, dtype=torch.float32, device=conf.device)
 
     student_weight = float(epoch) / (total_epochs - 1)
 
@@ -259,8 +264,14 @@ def select_student_weighted_pseudo_labels(
             student_mass = F.softmax(student_scores, dim=0)
             evidence = (1.0 - student_weight) * teacher_mass + student_weight * student_mass
 
-            supplemental_mask[row] = True
-            pseudo_targets[row] = candidate_index[evidence.argmax()]
+            # if len(intersection) < 2: # top-2的输入要求
+            #     continue
+            top_scores = torch.topk(evidence, k=2, largest=True).values
+            margin = top_scores[0] - top_scores[1]
+            evidence_margin[row] = margin
+            if margin.item() > min_margin:
+                supplemental_mask[row] = True
+                pseudo_targets[row] = candidate_index[evidence.argmax()]
             
         else:
             # No label has support from both candidate generators.
@@ -272,6 +283,7 @@ def select_student_weighted_pseudo_labels(
         valid_mask,
         legacy_mask,
         supplemental_mask,
+        evidence_margin,
     )
 
 '''

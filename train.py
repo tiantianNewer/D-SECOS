@@ -48,6 +48,7 @@ def main():
     parser.add_argument('--no-progress', action='store_true', help="don't use progress bar")
     parser.add_argument('--temperature', default=0.07, type=float, help='temperature for clip zero-shot')
     parser.add_argument('--low-dim', default=10, type=int, help='low dimension for adapter')
+    parser.add_argument('--supplemental-margin', type=float, default=0.005, help='minimum fused top1-top2 evidence gap for supplemental pseudo-labels. must >= 0')
     # RADIO model options
     parser.add_argument('--model-type', default='adapter_radio', type=str, choices=['adapter_openai', 'adapter_radio'], help='model architecture type')
     # radio-version-student: c-radio_v3-b
@@ -308,6 +309,7 @@ def train(
                 mask,
                 legacy_mask,
                 supplemental_mask,
+                _,
             ) = select_student_weighted_pseudo_labels(
                 conf,
                 intra_candidate_labels,
@@ -318,6 +320,7 @@ def train(
                 temperature=args.temperature,
                 # novel_only=args.dataset in ["cifar10", "cifar100", "imagenet100"],
                 # no_known=args.no_known,
+                min_margin=args.supplemental_margin,
             )
         if not bool(mask.any()):
             raise RuntimeError(
