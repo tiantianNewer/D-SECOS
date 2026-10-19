@@ -81,7 +81,6 @@ DATASET_NUM_CLASSES = {
 TRAIN_EPOCHS = 100
 TRAIN_TEMPERATURE = 0.07
 TRAIN_LOW_DIM = 10
-TRAIN_SUPPLEMENTAL_MARGIN = 0.005
 TRAIN_MODEL_TYPE = "adapter_radio"
 TRAIN_ALPHA = 0.6
 TRAIN_BETA = 0.95
@@ -132,7 +131,6 @@ def compute_selection_diagnostics(
     epoch: int,
     total_epochs: int,
     temperature: float = 0.07,
-    min_margin: float = 0.005,
 ) -> Mapping[str, object]:
     """Single-pass selection that also exposes every intermediate tensor.
 
@@ -144,7 +142,7 @@ def compute_selection_diagnostics(
 
     * singleton intersection → legacy pseudo-label
     * ≥2 intersection → supplemental pool, evidence = convex combination of
-      teacher mass and student mass, gated by top1-top2 margin
+      teacher mass and student mass
     * empty intersection → discarded
 
     Returns a mapping with the candidate lists (passthrough), per-row
@@ -193,10 +191,7 @@ def compute_selection_diagnostics(
         student_mass_map[row, candidate_index] = student_mass
         evidence_map[row, candidate_index] = evidence
 
-        top_scores = torch.topk(evidence, k=2, largest=True).values
-        margin = top_scores[0] - top_scores[1]
-        if margin.item() > min_margin:
-            supplemental_mask[row] = True
+        supplemental_mask[row] = True
 
     return {
         "intra_candidates": intra_candidates,
@@ -430,7 +425,7 @@ def render_diagnostics(
     save_candidate_heatmap(
         diagnostics["evidence"],
         paths["evidence"],
-        title="Fused evidence in intersection (top1-top2 margin gated)",
+        title="Fused evidence in intersection",
         cmap=WHITE_TO_RED,
     )
     save_binary_mask_heatmap(
@@ -500,7 +495,6 @@ def _prepare_args(args: argparse.Namespace) -> argparse.Namespace:
     args.model_type = TRAIN_MODEL_TYPE
     args.low_dim = TRAIN_LOW_DIM
     args.temperature = TRAIN_TEMPERATURE
-    args.supplemental_margin = TRAIN_SUPPLEMENTAL_MARGIN
     args.epochs = TRAIN_EPOCHS
     args.alpha = TRAIN_ALPHA
     args.beta = TRAIN_BETA
@@ -568,7 +562,6 @@ def main(argv: Iterable[str] | None = None) -> Mapping[str, Path]:
             epoch=SELECTOR_EPOCH,
             total_epochs=args.epochs,
             temperature=args.temperature,
-            min_margin=args.supplemental_margin,
         )
 
     return render_diagnostics(

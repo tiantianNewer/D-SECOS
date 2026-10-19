@@ -79,3 +79,13 @@ cd /path/to/imagenet100_cmc
 for z in _zips/*.zip; do unzip -q -o "$z" -d .; done
 mv _zips/Labels.json _zips/selected_synsets.txt _zips/stats.json . && rm -rf _zips
 ```
+## 3. 静态伪标签说明
+
+训练一次后，后面不影响伪标签生成参数的训练会复用前面的缓存文件，如果需要重新训练生成不同的实验结果，需要删除缓存文件（如：./datasets/cifar100/pseudo_labels_auto_schema5_lbl50_novel50_split44007.pkl）。
+
+## 4. 论文提到的改进对应源码位置
+
+- RADIO 学生架构：`models/adapter_radio.py` 的 `adapter_radio`/`CLIPRadioAdapter`，`models/radio_utils.py` 的 `RadioImageEncoder`/`AdapterResidualBlock`。
+- Top-k 伪标签生成与缓存：`datasets/datasets.py` 的 `get_pseudo_labels`。
+- 候选集与教师/学生证据融合：`utils/utils.py` 的 `select_intra_candidate_labels`、`select_inter_candidate_labels` 和 `select_student_weighted_pseudo_labels`。
+- supplemental loss 接入：`train.py` 的 `train`。
