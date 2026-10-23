@@ -326,8 +326,6 @@ class CLIPAdapter(nn.Module):
                 original_text_features = self.clip_model.encode_text(prompts)
                 original_text_features = original_text_features / original_text_features.norm(dim=-1, keepdim=True)
 
-            logging.info(f"classnames={classnames}")
-
         # 2. 处理自定义类-句子映射（classnames 为字典：{类名: [句子列表]}）
         else:
             all_sentence_features = []  # 存储所有句子的特征
@@ -363,7 +361,6 @@ class CLIPAdapter(nn.Module):
                     class_features[class_idx] = class_features[class_idx] / class_features[class_idx].norm(dim=-1, keepdim=True)
             
             original_text_features = class_features
-            logging.info(f"classnames={list(classnames.keys())}")
 
         # 存储最终文本特征（与原逻辑一致）
         self.original_text_features = original_text_features

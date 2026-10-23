@@ -179,7 +179,6 @@ class CLIPRadioAdapter(nn.Module):
             with torch.no_grad():
                 original_text_features = self.clip_model.encode_text(prompts)
                 original_text_features = original_text_features / original_text_features.norm(dim=-1, keepdim=True)
-            logging.info(f"classnames={classnames}")
         else:
             all_sentence_features = []
             class_mapping = []
@@ -209,7 +208,6 @@ class CLIPRadioAdapter(nn.Module):
                     class_features[class_idx] = class_features[class_idx] / class_features[class_idx].norm(dim=-1, keepdim=True)
 
             original_text_features = class_features
-            logging.info(f"classnames={list(classnames.keys())}")
 
         self.original_text_features = original_text_features
 

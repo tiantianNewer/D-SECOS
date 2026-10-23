@@ -215,9 +215,9 @@ def select_student_weighted_pseudo_labels(
     # no_known: int = 0,
     min_margin: float = 0.005,
 ):
-    """Select legacy or supplemental labels from the shared candidate set.
+    """Select singleton or supplemental labels from the shared candidate set.
 
-    A singleton ``intra ∩ inter`` is kept as the legacy pseudo-label route.
+    A singleton ``intra ∩ inter`` is kept as the singleton pseudo-label route.
     An intersection with at least two labels becomes a supplemental pool and
     is resolved with teacher probability and student geometry evidence.  An
     empty intersection is discarded; labels supported by only one generator
@@ -227,8 +227,8 @@ def select_student_weighted_pseudo_labels(
         raise ValueError("conf and student_geometry must both have shape [B, C]")
 
     batch_size = conf.shape[0]
-    legacy_mask = torch.zeros(batch_size, dtype=torch.bool, device=conf.device)
-    supplemental_mask = torch.zeros_like(legacy_mask)
+    singleton_mask = torch.zeros(batch_size, dtype=torch.bool, device=conf.device)
+    supplemental_mask = torch.zeros_like(singleton_mask)
     pseudo_targets = torch.full(
         (batch_size,), -1, dtype=torch.long, device=conf.device
     )
@@ -237,6 +237,7 @@ def select_student_weighted_pseudo_labels(
     # the fused top-1 minus top-2 evidence margin before threshold gating.
     evidence_margin = torch.full((batch_size,), -1.0, dtype=torch.float32, device=conf.device)
 
+    # student_weight = min(float(epoch) / (total_epochs - 1), 0.7)
     student_weight = float(epoch) / (total_epochs - 1)
 
     for row, (intra, inter) in enumerate(zip(intra_candidates, inter_candidates)):
@@ -251,7 +252,7 @@ def select_student_weighted_pseudo_labels(
         #     continue
 
         if ori_len_intersection == 1:
-            legacy_mask[row] = True
+            singleton_mask[row] = True
             pseudo_targets[row] = intersection[0]
 
         elif ori_len_intersection >= 2:
@@ -277,11 +278,11 @@ def select_student_weighted_pseudo_labels(
             # No label has support from both candidate generators.
             continue
 
-    valid_mask = legacy_mask | supplemental_mask
+    valid_mask = singleton_mask | supplemental_mask
     return (
         pseudo_targets,
         valid_mask,
-        legacy_mask,
+        singleton_mask,
         supplemental_mask,
         evidence_margin,
     )

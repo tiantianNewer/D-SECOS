@@ -18,7 +18,7 @@ class StudentWeightedCandidateTests(unittest.TestCase):
             **kwargs,
         )
 
-    def test_intersection_singleton_preserves_legacy_label(self):
+    def test_singleton_intersection_preserves_singleton_label(self):
         result = self._select(
             [[0.05, 0.7, 0.2, 0.05]],
             [[1]],
@@ -26,10 +26,10 @@ class StudentWeightedCandidateTests(unittest.TestCase):
             [[0.0, -1.0, 10.0, 0.0]],
             epoch=4,
         )
-        targets, valid, legacy, supplemental, margin = result
+        targets, valid, singleton, supplemental, margin = result
         self.assertEqual(targets.tolist(), [1])
         self.assertTrue(valid.tolist() == [True])
-        self.assertTrue(legacy.tolist() == [True])
+        self.assertTrue(singleton.tolist() == [True])
         self.assertTrue(supplemental.tolist() == [False])
         self.assertEqual(margin.tolist(), [-1.0])
 
@@ -176,7 +176,7 @@ class StudentWeightedCandidateTests(unittest.TestCase):
         self.assertFalse(result[1].any().item())
         self.assertFalse(result[3].any().item())
 
-    def test_legacy_singleton_ignores_supplemental_margin_gate(self):
+    def test_singleton_ignores_supplemental_margin_gate(self):
         result = self._select(
             [[0.1, 0.8, 0.1, 0.0]],
             [[1]],

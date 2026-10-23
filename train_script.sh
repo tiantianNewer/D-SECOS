@@ -24,19 +24,19 @@ echo "using physical GPU $FREE_GPU"
 #   --model-type adapter_radio \
 #   --epochs 30 \
 #   --lr 0.001 \
-#   --supplemental-margin 0.003 \
-  # --resume /mnt/nvme0_data/stu006/ltl/greaterIEncoder4clip_AttnresLora/outputs/cifar100_adapter_radio_projection_adapter_SupplementS_pseudoNewTopk/checkpoint_base.pth.tar
+#   --supplemental-margin 0.005 \
+  # --resume /mnt/nvme0_data/stu006/ltl/SECOS_plus/outputs/cifar100_adapter_radio_projection_adapter_stuW0.7_SupplementS_pseudoNewTopK/checkpoint_base.pth.tar
 
 # imagenet100
-python train.py \
-  --dataset imagenet100 \
-  --data-root ~/ltl/Data/dataset/imagenet100_cmc \
-  --approx-batch-size 128 \
-  --seed 24 \
-  --model-type adapter_openai \
-  --epochs 50 \
-  --lr 0.001 \
-  --supplemental-margin 0.005
+# python train.py \
+#   --dataset imagenet100 \
+#   --data-root ~/ltl/Data/dataset/imagenet100_cmc \
+#   --approx-batch-size 128 \
+#   --seed 24 \
+#   --model-type adapter_radio \
+#   --epochs 50 \
+#   --lr 0.001 \
+#   --supplemental-margin 0.1
 
 # cub
 # python train.py --dataset cub \
@@ -46,18 +46,18 @@ python train.py \
 #   --model-type adapter_radio \
 #   --epochs 70 \
 #   --lr 0.001 \
-#   --supplemental-margin 0.003
+#   --supplemental-margin 0.1
   # --resume ~/ltl/OSSL-Classification/outputs/cub_lbl_50_novel_50_26-09-23_112144/checkpoint_base.pth.tar
 
 # oxfordflowers
-# python train.py --dataset oxfordflowers \
-#   --data-root ~/ltl/Data/dataset/oxford_flowers \
-#   --approx-batch-size 64 \
-#   --seed 25 \
-#   --model-type adapter_radio \
-#   --epochs 20 \
-#   --lr 0.001 \
-#   --supplemental-margin 0.005
+python train.py --dataset oxfordflowers \
+  --data-root ~/ltl/Data/dataset/oxford_flowers \
+  --approx-batch-size 64 \
+  --seed 25 \
+  --model-type adapter_radio \
+  --epochs 20 \
+  --lr 0.001 \
+  --supplemental-margin 0.1
 
 # stanfordcars
 # python train.py --dataset stanfordcars \
@@ -67,7 +67,7 @@ python train.py \
 #   --model-type adapter_radio \
 #   --epochs 70 \
 #   --lr 0.001 \
-#   --supplemental-margin 0.003
+#   --supplemental-margin 0.1
 
 # dynamic_pseudo_heatmap.py
 # python dynamic_pseudo_heatmap.py \

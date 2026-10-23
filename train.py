@@ -48,7 +48,7 @@ def main():
     parser.add_argument('--no-progress', action='store_true', help="don't use progress bar")
     parser.add_argument('--temperature', default=0.07, type=float, help='temperature for clip zero-shot')
     parser.add_argument('--low-dim', default=10, type=int, help='low dimension for adapter')
-    parser.add_argument('--supplemental-margin', type=float, default=0.005, help='minimum fused top1-top2 evidence gap for supplemental pseudo-labels. must >= 0')
+    parser.add_argument('--supplemental-margin', type=float, default=0.1, help='minimum fused top1-top2 evidence gap for supplemental pseudo-labels. must >= 0')
     # RADIO model options
     parser.add_argument('--model-type', default='adapter_radio', type=str, choices=['adapter_openai', 'adapter_radio'], help='model architecture type')
     # radio-version-student: c-radio_v3-b
@@ -133,6 +133,7 @@ def main():
     # ema_model = build_model(args,ema=True)
 
     logging.info(' | '.join(f'{k}={v}' for k, v in vars(args).items() if k != "classname"))
+    logging.info(f"classnames={list(args.classname.keys()) if isinstance(args.classname, dict) else args.classname}")
     
     # ema_model = ema_model.cuda()
     # ema_optimizer= WeightEMA(0.95, model, ema_model)
@@ -307,7 +308,7 @@ def train(
             (
                 pseudo_targets,
                 mask,
-                legacy_mask,
+                singleton_mask,
                 supplemental_mask,
                 _,
             ) = select_student_weighted_pseudo_labels(
@@ -324,7 +325,7 @@ def train(
             )
         if not bool(mask.any()):
             raise RuntimeError(
-                'supplemental/legacy pseudo-label mask is empty; refusing an '
+                'supplemental/singleton pseudo-label mask is empty; refusing an '
                 'unlabeled update without a valid target'
             )
 
@@ -341,9 +342,9 @@ def train(
         p_ce_loss_s = F.cross_entropy(logits_p_s, targets_p)
         loss = l_ce_loss + p_ce_loss + l_ce_loss_s + p_ce_loss_s
 
-        if legacy_mask.any():
-            u_ce_loss = F.cross_entropy(logits_u_w[legacy_mask], pseudo_targets[legacy_mask])
-            u_ce_loss_s = F.cross_entropy(logits_u_s[legacy_mask], pseudo_targets[legacy_mask])
+        if singleton_mask.any():
+            u_ce_loss = F.cross_entropy(logits_u_w[singleton_mask], pseudo_targets[singleton_mask])
+            u_ce_loss_s = F.cross_entropy(logits_u_s[singleton_mask], pseudo_targets[singleton_mask])
             loss = loss + u_ce_loss + u_ce_loss_s
 
         if supplemental_mask.any():
@@ -352,12 +353,12 @@ def train(
             loss = loss + supplemental_loss_s
 
         # 损失更新（原逻辑不变）
-        legacy_count = int(legacy_mask.sum().item())
+        singleton_count = int(singleton_mask.sum().item())
         supplemental_count = int(supplemental_mask.sum().item())
         total_loss_value = float(loss.detach().item())
         losses.update(
             total_loss_value,
-            batch_l + batch_p + legacy_count + supplemental_count,
+            batch_l + batch_p + singleton_count + supplemental_count,
         )
         optimizer.zero_grad(set_to_none=True)
         loss.backward()

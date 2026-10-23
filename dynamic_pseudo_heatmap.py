@@ -10,7 +10,7 @@ writes eight PNG files:
 * ``student_mass_heatmap.png``
 * ``teacher_mass_heatmap.png``
 * ``evidence_heatmap.png``
-* ``legacy_mask_heatmap.png``
+* ``singleton_mask_heatmap.png``
 * ``supplemental_mask_heatmap.png``
 
 Only the student checkpoint is loaded.  The teacher is the same frozen
@@ -142,7 +142,7 @@ def compute_selection_diagnostics(
     selector branch-by-branch so the rendered diagnostics are guaranteed to
     match the masks actually used for training:
 
-    * singleton intersection → legacy pseudo-label
+    * singleton intersection → singleton pseudo-label
     * ≥2 intersection → supplemental pool, evidence = convex combination of
       teacher mass and student mass, gated by top1-top2 margin
     * empty intersection → discarded
@@ -153,8 +153,8 @@ def compute_selection_diagnostics(
     """
 
     batch_size = conf.shape[0]
-    legacy_mask = torch.zeros(batch_size, dtype=torch.bool, device=conf.device)
-    supplemental_mask = torch.zeros_like(legacy_mask)
+    singleton_mask = torch.zeros(batch_size, dtype=torch.bool, device=conf.device)
+    supplemental_mask = torch.zeros_like(singleton_mask)
 
     teacher_mass_map = torch.zeros_like(conf, dtype=torch.float32)
     student_mass_map = torch.zeros_like(conf, dtype=torch.float32)
@@ -168,7 +168,7 @@ def compute_selection_diagnostics(
         intersections.append(intersection)
 
         if len(intersection) == 1:
-            legacy_mask[row] = True
+            singleton_mask[row] = True
             continue
 
         if len(intersection) < 2:
@@ -205,7 +205,7 @@ def compute_selection_diagnostics(
         "teacher_mass": teacher_mass_map,
         "student_mass": student_mass_map,
         "evidence": evidence_map,
-        "legacy_mask": legacy_mask,
+        "singleton_mask": singleton_mask,
         "supplemental_mask": supplemental_mask,
     }
 
@@ -376,7 +376,7 @@ def render_diagnostics(
 
     ``diagnostics`` is the mapping returned by ``compute_selection_diagnostics``:
     it already contains the candidate lists, per-row intersections, mass and
-    evidence maps, and the legacy/supplemental masks.  This function is purely
+    evidence maps, and the singleton/supplemental masks.  This function is purely
     a renderer and performs no selection logic.
     """
 
@@ -394,7 +394,7 @@ def render_diagnostics(
         "student_mass": output_path / f"{prefix}student_mass_heatmap.png",
         "teacher_mass": output_path / f"{prefix}teacher_mass_heatmap.png",
         "evidence": output_path / f"{prefix}evidence_heatmap.png",
-        "legacy": output_path / f"{prefix}legacy_mask_heatmap.png",
+        "singleton": output_path / f"{prefix}singleton_mask_heatmap.png",
         "supplemental": output_path / f"{prefix}supplemental_mask_heatmap.png",
     }
     save_candidate_heatmap(
@@ -434,9 +434,9 @@ def render_diagnostics(
         cmap=WHITE_TO_RED,
     )
     save_binary_mask_heatmap(
-        diagnostics["legacy_mask"],
-        paths["legacy"],
-        title="Legacy mask",
+        diagnostics["singleton_mask"],
+        paths["singleton"],
+        title="Singleton mask",
     )
     save_binary_mask_heatmap(
         diagnostics["supplemental_mask"],
