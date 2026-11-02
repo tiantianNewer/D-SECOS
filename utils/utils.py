@@ -155,13 +155,13 @@ def select_intra_candidate_labels(
     """
 
     sorted_conf, sorted_indices = torch.sort(conf, dim=1, descending=True)
+    batch_size, num_classes = sorted_conf.shape
 
     max_conf = torch.max(conf, dim=1).values
     sorted_max_conf, _ = torch.sort(max_conf)
-    idx = int(alpha * (len(sorted_max_conf) - 1))
+    idx = int(alpha * (batch_size - 1))
     tau = sorted_max_conf[idx].item()
-
-    batch_size, num_classes = sorted_conf.shape
+  
     candidate_labels = []
 
     for i in range(batch_size):
@@ -237,8 +237,7 @@ def select_student_weighted_pseudo_labels(
     # the fused top-1 minus top-2 evidence margin before threshold gating.
     evidence_margin = torch.full((batch_size,), -1.0, dtype=torch.float32, device=conf.device)
 
-    # student_weight = min(float(epoch) / (total_epochs - 1), 0.7)
-    student_weight = float(epoch) / (total_epochs - 1)
+    student_weight = min(float(epoch) / (total_epochs - 1), 0.7)
 
     for row, (intra, inter) in enumerate(zip(intra_candidates, inter_candidates)):
         intra_set = set(intra)
